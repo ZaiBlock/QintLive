@@ -46,12 +46,17 @@ function buildChain() {
   return chain.filter(e => !(cooldown.get(e.id) > Date.now()));
 }
 
-async function callGemini(e, o, withMedia = true) {
+async function callGemini(e, o, safe = false) {
+  // safe = reintento simple: sin adjuntos y sin ajustes de "thinking"
   const parts = [{ text: o.text }];
-  if (withMedia) for (const m of o.media || []) parts.push({ inlineData: { mimeType: m.mime, data: m.b64 } });
-  const generationConfig = { temperature: o.temperature ?? 1, maxOutputTokens: o.maxTokens ?? 1000 };
+  if (!safe) for (const m of o.media || []) parts.push({ inlineData: { mimeType: m.mime, data: m.b64 } });
+  const generationConfig = { maxOutputTokens: o.maxTokens ?? 2048 };
+  if (o.temperature !== undefined) generationConfig.temperature = o.temperature;
   if (o.json !== false) generationConfig.responseMimeType = 'application/json';
-  if (/2\.5-flash/.test(e.model)) generationConfig.thinkingConfig = { thinkingBudget: 0 }; // respuestas más rápidas
+  if (!safe) {
+    if (/^gemini-3/.test(e.model)) generationConfig.thinkingConfig = { thinkingLevel: 'minimal' };   // respuestas rápidas
+    else if (/2\.5-flash/.test(e.model)) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
   const j = await post(
     `https://generativelanguage.googleapis.com/v1beta/models/${e.model}:generateContent`,
     { 'x-goog-api-key': e.key },
@@ -62,7 +67,7 @@ async function callGemini(e, o, withMedia = true) {
       safetySettings: ['HARASSMENT', 'HATE_SPEECH', 'DANGEROUS_CONTENT'].map(c => ({ category: `HARM_CATEGORY_${c}`, threshold: 'BLOCK_ONLY_HIGH' })),
     },
   );
-  const txt = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
+  const txt = (j.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
   if (!txt.trim()) { const err = new Error('respuesta vacía/bloqueada'); err.status = 0; throw err; }
   return txt;
 }
@@ -73,7 +78,7 @@ async function callOAI(e, o) {
     model: e.model,
     messages: [{ role: 'system', content: o.system }, { role: 'user', content: o.text + note }],
     temperature: o.temperature ?? 1,
-    max_tokens: o.maxTokens ?? 1000,
+    max_tokens: o.maxTokens ?? 1500,
   };
   if (o.json !== false && e.json) body.response_format = { type: 'json_object' };
   const j = await post(e.url, { authorization: `Bearer ${e.key}` }, body);
@@ -87,14 +92,14 @@ async function generate(o) {
     const chain = buildChain();
     if (!chain.length) throw new Error('No hay proveedores de IA disponibles (revisa las API keys)');
     let last;
-    for (const e of chain.slice(0, 6)) {
+    for (const e of chain.slice(0, 14)) {
       try {
         let out;
         try {
           out = e.type === 'gemini' ? await callGemini(e, o) : await callOAI(e, o);
         } catch (err) {
-          // si falló por el multimedia, reintenta el mismo proveedor sin adjuntos
-          if (e.type === 'gemini' && err.status === 400 && o.media?.length) out = await callGemini(e, o, false);
+          // error 400 (adjunto o ajuste no soportado): reintenta el mismo modelo en modo simple
+          if (e.type === 'gemini' && err.status === 400) out = await callGemini(e, o, true);
           else throw err;
         }
         if (out && out.trim()) return out;
