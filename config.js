@@ -17,8 +17,10 @@ module.exports = {
   // IA principal + fallbacks (se prueban en este orden)
   gemini: {
     keys: list(process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY),
-    models: list(process.env.GEMINI_MODELS, 'gemini-2.5-flash,gemini-2.5-flash-lite'),
-    imageModel: process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image',
+    // Se prueban en este orden; si uno da error pasa al siguiente (y luego a Groq / OpenRouter)
+    models: list(process.env.GEMINI_MODELS,
+      'gemini-3.5-flash-lite,gemini-3.5-flash,gemini-3.1-flash-lite,gemini-3.6-flash,gemini-3.7-flash,gemini-3.8-flash,gemini-3-flash-preview,gemini-2.5-flash-lite,gemini-2.5-flash'),
+    imageModels: list(process.env.GEMINI_IMAGE_MODELS, 'gemini-3.1-flash-image,gemini-3.1-flash-lite-image,gemini-2.5-flash-image'),
   },
   groq: {
     key: process.env.GROQ_API_KEY,
