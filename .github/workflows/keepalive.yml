@@ -1,0 +1,14 @@
+name: keepalive
+
+# Despierta/mantiene el servidor de Render cada 10 min (suave, no abusivo).
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping a Render
+        run: curl -fsS --max-time 60 --retry 2 --retry-delay 5 "${{ secrets.RENDER_URL }}/health" || true
