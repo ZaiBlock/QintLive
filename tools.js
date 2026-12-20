@@ -102,18 +102,20 @@ async function tts(text) {
 
 // ---------- Imágenes con IA: Gemini y, si falla, Pollinations (gratis, sin key) ----------
 async function genImage(prompt) {
-  for (const key of cfg.gemini.keys) {
-    try {
-      const r = await fetchT(`https://generativelanguage.googleapis.com/v1beta/models/${cfg.gemini.imageModel}:generateContent`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'] } }),
-      }, 60000);
-      if (!r.ok) continue;
-      const j = await r.json();
-      const part = (j.candidates?.[0]?.content?.parts || []).find(p => p.inlineData?.data);
-      if (part) return { buf: Buffer.from(part.inlineData.data, 'base64'), ext: (part.inlineData.mimeType || 'image/png').includes('jpeg') ? 'jpg' : 'png' };
-    } catch (e) { console.warn('[img] gemini:', e.message); }
+  for (const model of cfg.gemini.imageModels) {
+    for (const key of cfg.gemini.keys) {
+      try {
+        const r = await fetchT(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'] } }),
+        }, 60000);
+        if (!r.ok) { if (r.status === 404 || r.status === 403 || r.status === 400) break; continue; }   // modelo no disponible: siguiente modelo
+        const j = await r.json();
+        const part = (j.candidates?.[0]?.content?.parts || []).find(p => p.inlineData?.data);
+        if (part) return { buf: Buffer.from(part.inlineData.data, 'base64'), ext: (part.inlineData.mimeType || 'image/png').includes('jpeg') ? 'jpg' : 'png' };
+      } catch (e) { console.warn('[img] gemini:', e.message); }
+    }
   }
   try {
     const r = await fetchT(`https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1024&height=1024&nologo=true`, {}, 60000);
