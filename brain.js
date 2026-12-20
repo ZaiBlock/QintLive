@@ -98,6 +98,15 @@ function push(chId, e) {
   buffers.set(chId, arr);
 }
 
+// Registra en la memoria del chat lo que el propio bot envió (voz, imagen, meme, MD...)
+function pushOwn(channel, sent, note) {
+  if (!sent) return;
+  const e = toEntry(sent);
+  if (note) e.text = note;
+  push(channel.id, e);
+  st(channel.id).lastSpoke = Date.now();
+}
+
 async function fill(channel) {
   if (filled.has(channel.id)) return;
   filled.add(channel.id);
@@ -362,21 +371,27 @@ async function deliver(channel, isDM, out, c) {
     try {
       await channel.sendTyping().catch(() => {});
       const audio = await tools.tts(String(out.voice));
-      await channel.send({ files: [new AttachmentBuilder(audio, { name: 'qint.mp3' })] });
+      const sent = await channel.send({ files: [new AttachmentBuilder(audio, { name: 'qint.mp3' })] });
+      pushOwn(channel, sent, `[nota de voz que enviaste, decía: "${String(out.voice).slice(0, 200)}"]`);
     } catch (e) { console.warn('[voz]', e.message); }
   }
   if (out.image) {
     try {
       await channel.sendTyping().catch(() => {});
       const img = await tools.genImage(String(out.image));
-      if (img) await channel.send({ files: [new AttachmentBuilder(img.buf, { name: `imagen.${img.ext}` })] });
-      else (await msgById(channel, last.id))?.react('❌').catch(() => {});
+      if (img) {
+        const sent = await channel.send({ files: [new AttachmentBuilder(img.buf, { name: `imagen.${img.ext}` })] });
+        pushOwn(channel, sent, `[imagen que generaste con IA a partir de: "${String(out.image).slice(0, 200)}"]`);
+      } else (await msgById(channel, last.id))?.react('❌').catch(() => {});
     } catch (e) { console.warn('[imagen]', e.message); }
   }
   if (out.meme) {
     try {
       const mm = await tools.meme();
-      if (mm) await channel.send({ content: mm.url, allowedMentions: { parse: [] } });
+      if (mm) {
+        const sent = await channel.send({ content: mm.url, allowedMentions: { parse: [] } });
+        pushOwn(channel, sent, `[meme que enviaste: ${mm.title || ''} ${mm.url}]`);
+      }
     } catch (e) { console.warn('[meme]', e.message); }
   }
   if (out.dm_me?.text) scheduleDM(last.uid, out.dm_me, channel, last.id);
@@ -391,7 +406,8 @@ function scheduleDM(uid, d, channel, msgId) {
       await dm.sendTyping().catch(() => {});
       await sleep(rand(1000, 3000));
       const text = String(d.text).slice(0, 1900);
-      await dm.send({ content: text, allowedMentions: { parse: [] } });
+      const sent = await dm.send({ content: text, allowedMentions: { parse: [] } });
+      pushOwn(dm, sent);
       mem.dmPush(uid, 'bot', text).catch(() => {});
     } catch { (await msgById(channel, msgId))?.react('❌').catch(() => {}); }   // MDs cerrados
   }, delay + 800);
