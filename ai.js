@@ -1,0 +1,113 @@
+// Capa de IA: Gemini (varios modelos/keys) -> Groq -> OpenRouter, con cooldowns y límite de concurrencia.
+const cfg = require('./config');
+
+const MAX_CONCURRENT = 3;      // llamadas a IA simultáneas (evita saturar)
+let active = 0;
+const waiters = [];
+let rr = 0;
+const cooldown = new Map();    // id de proveedor -> timestamp hasta el que se salta
+
+async function acquire() {
+  while (active >= MAX_CONCURRENT) await new Promise(r => waiters.push(r));
+  active++;
+}
+function release() {
+  active--;
+  const w = waiters.shift();
+  if (w) w();
+}
+
+async function post(url, headers, body, ms = 25000) {
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(), ms);
+  try {
+    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal: c.signal });
+    if (!r.ok) {
+      const err = new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`);
+      err.status = r.status;
+      throw err;
+    }
+    return await r.json();
+  } finally { clearTimeout(t); }
+}
+
+function buildChain() {
+  const chain = [];
+  const { keys, models } = cfg.gemini;
+  for (const m of models) {
+    for (let i = 0; i < keys.length; i++) {
+      const idx = (i + rr) % keys.length;   // rota las keys para repartir carga
+      chain.push({ id: `gemini:${m}:${idx}`, type: 'gemini', model: m, key: keys[idx] });
+    }
+  }
+  rr++;
+  if (cfg.groq.key) chain.push({ id: 'groq', type: 'oai', url: 'https://api.groq.com/openai/v1/chat/completions', key: cfg.groq.key, model: cfg.groq.model, json: true });
+  if (cfg.openrouter.key) chain.push({ id: 'openrouter', type: 'oai', url: 'https://openrouter.ai/api/v1/chat/completions', key: cfg.openrouter.key, model: cfg.openrouter.model, json: false });
+  return chain.filter(e => !(cooldown.get(e.id) > Date.now()));
+}
+
+async function callGemini(e, o, withMedia = true) {
+  const parts = [{ text: o.text }];
+  if (withMedia) for (const m of o.media || []) parts.push({ inlineData: { mimeType: m.mime, data: m.b64 } });
+  const generationConfig = { temperature: o.temperature ?? 1, maxOutputTokens: o.maxTokens ?? 1000 };
+  if (o.json !== false) generationConfig.responseMimeType = 'application/json';
+  if (/2\.5-flash/.test(e.model)) generationConfig.thinkingConfig = { thinkingBudget: 0 }; // respuestas más rápidas
+  const j = await post(
+    `https://generativelanguage.googleapis.com/v1beta/models/${e.model}:generateContent`,
+    { 'x-goog-api-key': e.key },
+    {
+      systemInstruction: { parts: [{ text: o.system }] },
+      contents: [{ role: 'user', parts }],
+      generationConfig,
+      safetySettings: ['HARASSMENT', 'HATE_SPEECH', 'DANGEROUS_CONTENT'].map(c => ({ category: `HARM_CATEGORY_${c}`, threshold: 'BLOCK_ONLY_HIGH' })),
+    },
+  );
+  const txt = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
+  if (!txt.trim()) { const err = new Error('respuesta vacía/bloqueada'); err.status = 0; throw err; }
+  return txt;
+}
+
+async function callOAI(e, o) {
+  const note = o.media?.length ? '\n[Adjuntaron archivos multimedia que no puedes ver ahora mismo]' : '';
+  const body = {
+    model: e.model,
+    messages: [{ role: 'system', content: o.system }, { role: 'user', content: o.text + note }],
+    temperature: o.temperature ?? 1,
+    max_tokens: o.maxTokens ?? 1000,
+  };
+  if (o.json !== false && e.json) body.response_format = { type: 'json_object' };
+  const j = await post(e.url, { authorization: `Bearer ${e.key}` }, body);
+  return j.choices?.[0]?.message?.content || '';
+}
+
+// o = { system, text, media?:[{mime,b64}], json?:true, maxTokens?, temperature? }
+async function generate(o) {
+  await acquire();
+  try {
+    const chain = buildChain();
+    if (!chain.length) throw new Error('No hay proveedores de IA disponibles (revisa las API keys)');
+    let last;
+    for (const e of chain.slice(0, 6)) {
+      try {
+        let out;
+        try {
+          out = e.type === 'gemini' ? await callGemini(e, o) : await callOAI(e, o);
+        } catch (err) {
+          // si falló por el multimedia, reintenta el mismo proveedor sin adjuntos
+          if (e.type === 'gemini' && err.status === 400 && o.media?.length) out = await callGemini(e, o, false);
+          else throw err;
+        }
+        if (out && out.trim()) return out;
+      } catch (err) {
+        last = err;
+        const s = err.status;
+        const ms = s === 429 ? 60e3 : [400, 401, 403, 404].includes(s) ? 30 * 60e3 : 20e3;
+        cooldown.set(e.id, Date.now() + ms);
+        console.warn(`[ia] ${e.id} falló (${s ?? err.name}): ${err.message.slice(0, 120)}`);
+      }
+    }
+    throw last || new Error('La IA no respondió');
+  } finally { release(); }
+}
+
+module.exports = { generate };
