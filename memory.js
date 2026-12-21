@@ -100,6 +100,30 @@ async function forget(col, id) {
   await flush();
 }
 
+// Resumen corto de lo que se ha hablado con cada persona (lo actualiza la IA en segundo plano)
+async function summary(id) { return (await load('users', id, newUser(id))).data.summary || ''; }
+async function setSummary(id, text) {
+  const e = await load('users', id, newUser(id));
+  e.data.summary = String(text).slice(0, 600);
+  touch(e);
+}
+
+// Recordatorios / MDs programados (sobreviven a reinicios porque están en Firebase)
+const remDef = () => ({ items: [] });
+async function reminders() { return (await load('state', 'reminders', remDef)).data.items; }
+async function addReminder(r) {
+  const e = await load('state', 'reminders', remDef);
+  e.data.items.push(r);
+  if (e.data.items.length > 200) e.data.items.shift();
+  touch(e);
+  await flush();
+}
+async function removeReminder(id) {
+  const e = await load('state', 'reminders', remDef);
+  e.data.items = e.data.items.filter(x => x.id !== id);
+  touch(e);
+}
+
 // Historial de MDs por persona (se usa también cuando habla en un servidor)
 async function dmPush(uid, who, text) {
   const e = await load('dms', uid, () => ({ id: String(uid), turns: [] }));
@@ -116,4 +140,4 @@ async function dmGet(uid, n = 15) {
 async function state() { return (await load('state', 'bot', () => ({ presence: { status: 'online', custom: null } }))).data; }
 function saveState() { const e = cache.get('state/bot'); if (e) touch(e); }
 
-module.exports = { init, flush, seen, addFact, facts, forget, dmPush, dmGet, state, saveState };
+module.exports = { init, flush, seen, addFact, facts, forget, summary, setSummary, reminders, addReminder, removeReminder, dmPush, dmGet, state, saveState };

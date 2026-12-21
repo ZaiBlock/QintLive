@@ -10,7 +10,8 @@ module.exports = {
   publicUrl: process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL || '',
 
   // Memoria de conversación (máx. mensajes que ve la IA por canal; Discord permite 100 por consulta)
-  maxContext: Math.min(100, num(process.env.MAX_CONTEXT_MESSAGES, 60)),
+  maxContext: Math.min(100, num(process.env.MAX_CONTEXT_MESSAGES, 100)),   // mensajes que guarda por canal
+  promptContext: Math.min(100, num(process.env.PROMPT_MESSAGES, 70)),       // mensajes que ve la IA en cada respuesta
   // Probabilidad de intervenir sin que lo llamen, solo si el bot habló hace menos de 90 s en ese canal
   chimeChance: num(process.env.CHIME_CHANCE, 0.3),
 

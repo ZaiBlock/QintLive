@@ -52,13 +52,15 @@ const commands = [
 client.once(Events.ClientReady, async c => {
   console.log(`[discord] conectado como ${c.user.tag}`);
   await brain.restorePresence().catch(e => console.warn('[presencia]', e.message));
+  setInterval(() => brain.checkReminders().catch(e => console.warn('[recordatorios]', e.message)), 30000);
   await c.application.commands.set(commands).catch(e => console.warn('[comandos]', e.message));
-  (function mood() {
-    setTimeout(async () => { try { await brain.moodTick(); } catch (e) { console.warn('[ánimo]', e.message); } mood(); }, rand(40, 110) * 60000);
-  })();
+  (function mood(first) {
+    setTimeout(async () => { try { await brain.moodTick(); } catch (e) { console.warn('[ánimo]', e.message); } mood(false); }, (first ? rand(4, 10) : rand(25, 70)) * 60000);
+  })(true);
 });
 
 client.on(Events.MessageCreate, m => brain.onMessage(m).catch(e => console.error('[msg]', e.message)));
+client.on(Events.MessageUpdate, (o, n) => brain.onUpdate(o, n).catch(() => {}));
 
 client.on(Events.InteractionCreate, async i => {
   if (!i.isChatInputCommand()) return;

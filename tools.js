@@ -26,15 +26,12 @@ const OK_IMG = ['image/png', 'image/jpeg', 'image/webp', 'image/heic', 'image/he
 const OK_VID = ['video/mp4', 'video/webm', 'video/quicktime', 'video/mpeg'];
 const OK_AUD = ['audio/ogg', 'audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/flac', 'audio/aac'];
 
-async function download(url, hintMime = '') {
-  if (!safeUrl(url)) return null;
-  let u = url;
-  // GIFs: Gemini no los lee; pedimos el primer fotograma como PNG al proxy de Discord
-  if (/\.gif(\?|$)/i.test(u) || hintMime === 'image/gif') {
-    u = u.replace('cdn.discordapp.com', 'media.discordapp.net');
-    if (/discordapp\.(net|com)/.test(u)) u += (u.includes('?') ? '&' : '?') + 'format=png';
-  }
-  const r = await fetchT(u, { headers: { 'user-agent': UA } }, 15000);
+const isDiscordHost = u => /discordapp\.(com|net)/.test(u);
+const addQ = (u, q) => u + (u.includes('?') ? '&' : '?') + q;
+const viaMedia = u => u.replace('cdn.discordapp.com', 'media.discordapp.net');
+
+async function grab(u, hintMime) {
+  const r = await fetchT(u, { headers: { 'user-agent': UA } }, 12000);
   if (!r.ok) return null;
   const mime = (r.headers.get('content-type') || hintMime || '').split(';')[0].trim();
   const kind = OK_IMG.includes(mime) ? 'img' : OK_VID.includes(mime) ? 'vid' : OK_AUD.includes(mime) ? 'aud' : null;
@@ -42,6 +39,21 @@ async function download(url, hintMime = '') {
   const buf = Buffer.from(await r.arrayBuffer());
   if (buf.length > (kind === 'img' ? 6e6 : kind === 'vid' ? 10e6 : 5e6)) return null;
   return { mime, b64: buf.toString('base64') };
+}
+
+// size = tamaño original en bytes (si se conoce). Las imágenes grandes de Discord se piden ya reducidas (más rápido).
+async function download(url, hintMime = '', size = 0) {
+  if (!safeUrl(url)) return null;
+  const tries = [];
+  const isGif = /\.gif(\?|$)/i.test(url) || hintMime === 'image/gif';
+  if (isGif && isDiscordHost(url)) tries.push(addQ(viaMedia(url), 'format=png'));      // GIF -> primer fotograma
+  else if (isDiscordHost(url) && size > 700000 && /^image\/(png|jpeg|webp)/.test(hintMime)) {
+    tries.push(addQ(viaMedia(url), 'format=webp&width=1280&height=1280'), url);
+  } else if (!isGif) tries.push(url);
+  for (const u of tries) {
+    try { const out = await grab(u, hintMime); if (out) return out; } catch { /* siguiente intento */ }
+  }
+  return null;
 }
 
 // ---------- Leer una página / enlace (memes de tenor, giphy, noticias...) ----------
@@ -124,6 +136,29 @@ async function genImage(prompt) {
   return null;
 }
 
+// ---------- Fotos reales de internet (Wikimedia Commons, gratis y sin key) ----------
+async function webImage(q) {
+  try {
+    const api = 'https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrlimit=10'
+      + '&prop=imageinfo&iiprop=url|mime&iiurlwidth=1024&gsrsearch=' + encodeURIComponent('filetype:bitmap ' + q);
+    const r = await fetchT(api, { headers: { 'user-agent': 'QintBot/1.0 (Discord bot; contacto: dueno del bot)' } }, 10000);
+    if (!r.ok) return null;
+    const pages = Object.values((await r.json()).query?.pages || {}).sort(() => Math.random() - 0.5);
+    for (const p of pages.slice(0, 4)) {
+      const ii = p.imageinfo?.[0];
+      const u = ii?.thumburl || ii?.url;
+      if (!u || !/^image\/(jpeg|png|webp)$/.test(ii.mime || '')) continue;
+      try {
+        const ir = await fetchT(u, { headers: { 'user-agent': UA } }, 10000);
+        if (!ir.ok) continue;
+        const buf = Buffer.from(await ir.arrayBuffer());
+        if (buf.length < 7e6) return { buf, ext: ii.mime.includes('png') ? 'png' : 'jpg' };
+      } catch { /* siguiente */ }
+    }
+  } catch { /* nada */ }
+  return null;
+}
+
 // ---------- Memes (Reddit vía meme-api.com, gratis) ----------
 async function meme() {
   for (let i = 0; i < 3; i++) {
@@ -139,4 +174,4 @@ async function meme() {
   return null;
 }
 
-module.exports = { download, peekUrl, webSearch, tts, genImage, meme };
+module.exports = { download, peekUrl, webSearch, tts, genImage, meme, webImage };

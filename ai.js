@@ -66,6 +66,7 @@ async function callGemini(e, o, safe = false) {
       generationConfig,
       safetySettings: ['HARASSMENT', 'HATE_SPEECH', 'DANGEROUS_CONTENT'].map(c => ({ category: `HARM_CATEGORY_${c}`, threshold: 'BLOCK_ONLY_HIGH' })),
     },
+    o.media?.length && !safe ? 45000 : 25000,   // más tiempo si lleva imágenes/video
   );
   const txt = (j.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
   if (!txt.trim()) { const err = new Error('respuesta vacía/bloqueada'); err.status = 0; throw err; }
