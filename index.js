@@ -55,7 +55,7 @@ client.once(Events.ClientReady, async c => {
   setInterval(() => brain.checkReminders().catch(e => console.warn('[recordatorios]', e.message)), 30000);
   await c.application.commands.set(commands).catch(e => console.warn('[comandos]', e.message));
   (function mood(first) {
-    setTimeout(async () => { try { await brain.moodTick(); } catch (e) { console.warn('[ánimo]', e.message); } mood(false); }, (first ? rand(4, 10) : rand(25, 70)) * 60000);
+    setTimeout(async () => { try { await brain.moodTick(); } catch (e) { console.warn('[ánimo]', e.message); } mood(false); }, (first ? rand(1, 3) : rand(cfg.moodMin, cfg.moodMax)) * 60000);
   })(true);
 });
 

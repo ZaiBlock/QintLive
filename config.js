@@ -32,6 +32,10 @@ module.exports = {
     model: process.env.OPENROUTER_MODEL || 'meta-llama/llama-3.3-70b-instruct:free',
   },
 
+  // Cada cuánto cambia solo su estado (minutos, al azar entre mínimo y máximo)
+  moodMin: num(process.env.MOOD_MIN_MINUTES, 3),
+  moodMax: Math.max(num(process.env.MOOD_MIN_MINUTES, 3), num(process.env.MOOD_MAX_MINUTES, 10)),
+
   firebaseJson: process.env.FIREBASE_SERVICE_ACCOUNT,    // JSON completo (o en base64)
   memeSubs: list(process.env.MEME_SUBREDDITS, 'memesenespanol,SpanishMeme,memes,dankmemes'),
 };

@@ -577,8 +577,9 @@ function recentChat() {
   return best.slice(-8).map(e => `${e.name}: ${e.text.slice(0, 150)}`).join('\n');
 }
 
-// La IA decide sola cómo está y qué pone en su estado (conexión + estado personalizado)
+// La IA decide sola su estado (conexión + estado personalizado) según personalidad.txt
 async function moodTick() {
+  if (activeRuns > 0) return;   // si está en plena conversación, no gasta IA en esto
   const s = await mem.state();
   const cur = s.presence || {};
   const hora = new Date().toLocaleString('es-PE', { timeZone: 'America/Lima', weekday: 'long', hour: '2-digit', minute: '2-digit' });
@@ -586,8 +587,8 @@ async function moodTick() {
   const raw = await ai.generate({
     system: personality() + `
 
-Ahora decides tú solo cómo te sientes y cómo se ve tu perfil en Discord. Responde SOLO con JSON: {"status":"online|idle|dnd|invisible","custom":"estado personalizado corto, o vacío para no poner ninguno"}
-Reglas: el estado personalizado va escrito a tu manera, máximo 60 caracteres. Que se note tu ánimo, la hora o lo que pasó hace poco en el chat. Normalmente cámbialo a algo distinto y fresco; no repitas los anteriores; deja el mismo solo si de verdad sigue valiendo. No menciones datos privados de nadie ni nombres de personas.`,
+Ahora toca actualizar tu perfil de Discord, siguiendo lo que dice tu personalidad sobre tu estado. Responde SOLO con JSON: {"status":"online|idle|dnd|invisible","custom":"estado personalizado, o vacío para no poner ninguno"}
+Formato: "custom" máximo 60 caracteres. No repitas ninguno de tus últimos estados.`,
     text: `Es ${hora} en Lima.
 Tu estado actual: ${JSON.stringify(cur)}
 Tus últimos estados (no los repitas): ${JSON.stringify(s.history || [])}
