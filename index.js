@@ -4,6 +4,7 @@ const cfg = require('./config');
 const mem = require('./memory');
 const brain = require('./brain');
 const tools = require('./tools');
+const archive = require('./archive');
 
 const rand = (a, b) => a + Math.random() * (b - a);
 
@@ -29,17 +30,19 @@ const client = new Client({
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,      // privilegiado
     GatewayIntentBits.DirectMessages,
+    GatewayIntentBits.GuildMessageReactions,
+    GatewayIntentBits.DirectMessageReactions,
   ],
-  partials: [Partials.Channel, Partials.Message],
+  partials: [Partials.Channel, Partials.Message, Partials.Reaction, Partials.User],
 });
 brain.init(client);
 
 const commands = [
   { name: 'ping', description: 'Latencia del bot' },
   { name: 'memoria', description: 'Mira qué recuerda el bot sobre ti' },
-  { name: 'olvidame', description: 'Borra lo que el bot recuerda sobre ti' },
   { name: 'imagen', description: 'Genera una imagen con IA', options: [{ type: 3, name: 'prompt', description: 'Qué quieres ver', required: true }] },
   { name: 'voz', description: 'Convierte un texto en audio', options: [{ type: 3, name: 'texto', description: 'Texto a decir', required: true }] },
+  { name: 'recordatorios', description: 'Mira o cancela tus recordatorios y mensajes programados', options: [{ type: 4, name: 'cancelar', description: 'Número del recordatorio a cancelar', min_value: 1 }] },
   {
     name: 'estado', description: 'Cambia el estado del bot (solo dueño)',
     options: [
@@ -47,12 +50,15 @@ const commands = [
       { type: 3, name: 'texto', description: 'Estado personalizado (vacío = quitar)' },
     ],
   },
+  { name: 'olvidar', description: 'Borra lo que el bot recuerda de una persona (solo dueño)', options: [{ type: 6, name: 'usuario', description: 'Persona', required: true }] },
 ];
 
 client.once(Events.ClientReady, async c => {
   console.log(`[discord] conectado como ${c.user.tag}`);
   await brain.restorePresence().catch(e => console.warn('[presencia]', e.message));
-  setInterval(() => brain.checkReminders().catch(e => console.warn('[recordatorios]', e.message)), 30000);
+  setInterval(() => brain.checkJobs().catch(e => console.warn('[tareas]', e.message)), 30000);
+  const purge = () => mem.purge(cfg.archive.retentionDays).catch(() => {});
+  setTimeout(purge, 60000); setInterval(purge, 12 * 3600e3);
   await c.application.commands.set(commands).catch(e => console.warn('[comandos]', e.message));
   (function mood(first) {
     setTimeout(async () => { try { await brain.moodTick(); } catch (e) { console.warn('[ánimo]', e.message); } mood(false); }, (first ? rand(1, 3) : rand(cfg.moodMin, cfg.moodMax)) * 60000);
@@ -60,6 +66,7 @@ client.once(Events.ClientReady, async c => {
 });
 
 client.on(Events.MessageCreate, m => brain.onMessage(m).catch(e => console.error('[msg]', e.message)));
+client.on(Events.MessageReactionAdd, (r, u) => brain.onReaction(r, u).catch(() => {}));
 client.on(Events.MessageUpdate, (o, n) => brain.onUpdate(o, n).catch(() => {}));
 
 client.on(Events.InteractionCreate, async i => {
@@ -71,12 +78,22 @@ client.on(Events.InteractionCreate, async i => {
         return i.reply({ content: `pong ${Math.round(client.ws.ping)}ms`, ...eph });
       case 'memoria': {
         const f = await mem.facts('users', i.user.id, 40);
-        const txt = f.length ? f.map(x => `• ${x.t}`).join('\n') : 'No tengo nada guardado sobre ti todavía.';
+        const s = await mem.summary(i.user.id);
+        const txt = [s ? `Resumen: ${s}` : '', f.length ? f.map(y => `• ${y.t}`).join('\n') : ''].filter(Boolean).join('\n\n') || 'No tengo nada guardado sobre ti todavía.';
         return i.reply({ content: txt.slice(0, 1900), ...eph });
       }
-      case 'olvidame':
-        await mem.forget('users', i.user.id);
-        return i.reply({ content: 'Listo, borré lo que recordaba de ti.', ...eph });
+      case 'recordatorios': {
+        const n = i.options.getInteger('cancelar');
+        if (n) return i.reply({ content: (await brain.cancelJob(i.user.id, n)) ? `Cancelé el recordatorio ${n}.` : 'No encontré ese número.', ...eph });
+        const js = await brain.userJobs(i.user.id);
+        const fmtT = t => new Date(t).toLocaleString('es-PE', { timeZone: 'America/Lima', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+        return i.reply({ content: js.length ? js.map((j, k) => `${k + 1}. ${fmtT(j.due)} (Lima): ${j.text.slice(0, 80)}`).join('\n') : 'No tienes recordatorios pendientes.', ...eph });
+      }
+      case 'olvidar': {
+        if (!cfg.ownerIds.includes(i.user.id)) return i.reply({ content: 'Solo el dueño puede usar esto.', ...eph });
+        await mem.forgetAll(i.options.getUser('usuario').id);
+        return i.reply({ content: 'Listo, borré lo que recordaba de esa persona.', ...eph });
+      }
       case 'imagen': {
         await i.deferReply();
         const img = await tools.genImage(i.options.getString('prompt'));
@@ -85,8 +102,8 @@ client.on(Events.InteractionCreate, async i => {
       }
       case 'voz': {
         await i.deferReply();
-        const audio = await tools.tts(i.options.getString('texto'));
-        return i.editReply({ files: [new AttachmentBuilder(audio, { name: 'qint.mp3' })] });
+        const a = await tools.tts(i.options.getString('texto'));
+        return i.editReply({ files: [new AttachmentBuilder(a.buf, { name: `qint.${a.ext}` })] });
       }
       case 'estado': {
         if (!cfg.ownerIds.includes(i.user.id)) return i.reply({ content: 'Solo el dueño puede usar esto.', ...eph });
@@ -106,6 +123,6 @@ client.on(Events.InteractionCreate, async i => {
 
 client.on(Events.Error, e => console.error('[client]', e.message));
 process.on('unhandledRejection', e => console.error('[unhandled]', e?.message || e));
-process.on('SIGTERM', async () => { await mem.flush().catch(() => {}); process.exit(0); });   // Render avisa antes de reiniciar
+process.on('SIGTERM', async () => { await archive.flush().catch(() => {}); await mem.flush().catch(() => {}); process.exit(0); });   // Render avisa antes de reiniciar
 
 client.login(cfg.token).catch(e => { console.error('[login]', e.message); process.exit(1); });

@@ -21,6 +21,8 @@ module.exports = {
     // Se prueban en este orden; si uno da error pasa al siguiente (y luego a Groq / OpenRouter)
     models: list(process.env.GEMINI_MODELS,
       'gemini-3.5-flash-lite,gemini-3.5-flash,gemini-3.1-flash-lite,gemini-3.6-flash,gemini-3.7-flash,gemini-3.8-flash,gemini-3-flash-preview,gemini-2.5-flash-lite,gemini-2.5-flash'),
+    ttsModels: list(process.env.GEMINI_TTS_MODELS, 'gemini-3.8-flash-lite-tts,gemini-3.1-flash-tts-preview,gemini-2.5-flash-preview-tts'),
+    ttsVoice: process.env.GEMINI_TTS_VOICE || 'Puck',
     imageModels: list(process.env.GEMINI_IMAGE_MODELS, 'gemini-3.1-flash-image,gemini-3.1-flash-lite-image,gemini-2.5-flash-image'),
   },
   groq: {
@@ -35,6 +37,11 @@ module.exports = {
   // Cada cuánto cambia solo su estado (minutos, al azar entre mínimo y máximo)
   moodMin: num(process.env.MOOD_MIN_MINUTES, 3),
   moodMax: Math.max(num(process.env.MOOD_MIN_MINUTES, 3), num(process.env.MOOD_MAX_MINUTES, 10)),
+
+  ttsPrefer: (process.env.TTS_PREFER || 'google').toLowerCase(),   // 'google' (traductor) o 'gemini' (voz más natural)
+
+  // Archivo de TODO lo que lee, escribe y envía (en Firebase). Se borra solo pasados N días.
+  archive: { enabled: process.env.ARCHIVE_ENABLED !== 'false', retentionDays: num(process.env.LOG_RETENTION_DAYS, 90) },
 
   firebaseJson: process.env.FIREBASE_SERVICE_ACCOUNT,    // JSON completo (o en base64)
   memeSubs: list(process.env.MEME_SUBREDDITS, 'memesenespanol,SpanishMeme,memes,dankmemes'),

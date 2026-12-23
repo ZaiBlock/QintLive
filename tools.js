@@ -56,7 +56,7 @@ async function download(url, hintMime = '', size = 0) {
   return null;
 }
 
-// ---------- Leer una página / enlace (memes de tenor, giphy, noticias...) ----------
+// ---------- Leer una página / enlace (memes de tenor, giphy, noticias, YouTube...) ----------
 const strip = s => String(s || '').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
 const meta = (html, n) => {
   const a = html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${n}["'][^>]*content=["']([^"']*)["']`, 'i'));
@@ -64,15 +64,32 @@ const meta = (html, n) => {
   return (a || b || [])[1];
 };
 
-async function peekUrl(u) {
-  const x = safeUrl(u);
-  if (!x) return null;
+function youtubeId(x) {
+  const h = x.hostname.replace(/^(www|m|music)\./, '');
+  if (h === 'youtu.be') return x.pathname.slice(1).split('/')[0] || null;
+  if (h === 'youtube.com') {
+    if (x.pathname === '/watch') return x.searchParams.get('v');
+    const m = x.pathname.match(/^\/(shorts|live|embed)\/([\w-]{6,})/);
+    if (m) return m[2];
+  }
+  return null;
+}
+
+async function ytInfo(href) {
+  try {
+    const r = await fetchT('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent(href), {}, 6000);
+    if (r.ok) { const j = await r.json(); return { title: j.title, author: j.author_name }; }
+  } catch { /* sin datos */ }
+  return { title: '(sin título)', author: '(desconocido)' };
+}
+
+async function direct(x) {
   const r = await fetchT(x.href, { headers: { 'user-agent': UA, 'accept-language': 'es,en;q=0.8' } }, 10000);
-  if (!r.ok) return { text: `(la página respondió error ${r.status})` };
+  if (!r.ok) throw new Error(`la página respondió ${r.status}`);
   const ct = (r.headers.get('content-type') || '').split(';')[0];
-  if (ct.startsWith('image/') || ct.startsWith('video/')) {
+  if (ct.startsWith('image/') || ct.startsWith('video/') || ct.startsWith('audio/')) {
     const media = await download(x.href, ct).catch(() => null);
-    return { text: `(archivo directo: ${ct})`, media };
+    return { text: `(archivo directo: ${ct})`, media, bodyLen: 9999 };
   }
   const html = (await r.text()).slice(0, 500000);
   const title = meta(html, 'og:title') || strip((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1]);
@@ -81,7 +98,49 @@ async function peekUrl(u) {
   const body = strip(html.replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, ' ')).slice(0, 4500);
   let media = null;
   if (img && safeUrl(img)) media = await download(img.replace(/&amp;/g, '&')).catch(() => null);
-  return { text: `TÍTULO: ${strip(title)}\nDESCRIPCIÓN: ${strip(desc)}\nTEXTO: ${body}`, media };
+  return { text: `TÍTULO: ${strip(title)}\nDESCRIPCIÓN: ${strip(desc)}\nTEXTO: ${body}`, media, bodyLen: body.length };
+}
+
+// Lector gratuito (r.jina.ai): saca el texto limpio de páginas que cargan con JavaScript o bloquean bots
+async function reader(href) {
+  const r = await fetchT('https://r.jina.ai/' + href, { headers: { 'user-agent': UA, accept: 'text/plain' } }, 20000);
+  if (!r.ok) return null;
+  const txt = (await r.text()).trim();
+  return txt.length > 80 ? txt.slice(0, 6000) : null;
+}
+
+// Devuelve { text, media?, yt?, failed? }. Nunca lanza: si falla, lo dice para que la IA no invente.
+async function peekUrl(u) {
+  const x = safeUrl(u);
+  if (!x) return { text: '(enlace no permitido)', failed: true };
+  const yid = youtubeId(x);
+  if (yid) {
+    const info = await ytInfo(`https://www.youtube.com/watch?v=${yid}`);
+    return { text: `VIDEO DE YOUTUBE: "${info.title}" del canal ${info.author}. El video va adjunto para que lo veas y lo resumas.`, yt: `https://www.youtube.com/watch?v=${yid}` };
+  }
+  let res = null, err = '';
+  try { res = await direct(x); } catch (e) { err = e.message; }
+  if (!res || (res.bodyLen < 300 && !res.media)) {
+    try {
+      const t = await reader(x.href);
+      if (t) res = { text: `${res?.text ? res.text + '\n' : ''}TEXTO (lector): ${t}`, media: res?.media };
+    } catch { /* sin lector */ }
+  }
+  if (!res) return { text: `(NO se pudo abrir la página${err ? ': ' + err : ''}. No inventes su contenido)`, failed: true };
+  return res;
+}
+
+// Miniatura pequeña (para recordar imágenes que se vieron): solo de adjuntos de Discord
+async function thumb(url, mime) {
+  if (!/discordapp\.(com|net)/.test(url) || !/^image\/(png|jpeg|webp)/.test(mime || '')) return null;
+  try {
+    const r = await fetchT(addQ(viaMedia(url), 'format=webp&width=320&height=320'), { headers: { 'user-agent': UA } }, 10000);
+    if (!r.ok) return null;
+    const ct = (r.headers.get('content-type') || '').split(';')[0];
+    if (!OK_IMG.includes(ct)) return null;
+    const buf = Buffer.from(await r.arrayBuffer());
+    return buf.length > 110000 ? null : { mime: ct, b64: buf.toString('base64') };
+  } catch { return null; }
 }
 
 // ---------- Búsqueda básica (DuckDuckGo HTML, sin API key) ----------
@@ -103,13 +162,53 @@ async function webSearch(q) {
   } catch { return '(no se pudo buscar ahora)'; }
 }
 
-// ---------- Voz (Google Translate TTS, gratis y sin key) ----------
-async function tts(text) {
+// ---------- Voz: traductor de Google (sin key) y, si falla, voz de Gemini ----------
+function wavFromPcm(pcm, rate = 24000) {
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + pcm.length, 4); h.write('WAVEfmt ', 8);
+  h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
+  h.write('data', 36); h.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([h, pcm]);
+}
+
+async function googleTts(text) {
   const gtts = require('google-tts-api');
-  const parts = await gtts.getAllAudioBase64(String(text).slice(0, 500), {
-    lang: 'es', slow: false, host: 'https://translate.google.com', timeout: 15000, splitPunct: ',.?!;:',
-  });
-  return Buffer.concat(parts.map(p => Buffer.from(p.base64, 'base64')));
+  const parts = await gtts.getAllAudioBase64(text, { lang: 'es', slow: false, host: 'https://translate.google.com', timeout: 15000, splitPunct: ',.?!;:' });
+  return { buf: Buffer.concat(parts.map(p => Buffer.from(p.base64, 'base64'))), ext: 'mp3' };
+}
+
+async function geminiTts(text) {
+  const voices = [{ prebuiltVoiceConfig: { voiceName: cfg.gemini.ttsVoice } }, { voice: cfg.gemini.ttsVoice }];
+  for (const model of cfg.gemini.ttsModels) {
+    for (const key of cfg.gemini.keys) {
+      for (const vc of voices) {
+        try {
+          const r = await fetchT(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+            body: JSON.stringify({ contents: [{ parts: [{ text }] }], generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: vc } } }),
+          }, 40000);
+          if (!r.ok) { if (r.status === 400) continue; break; }          // 400: probar otro formato de voz; otro error: otro modelo/key
+          const part = ((await r.json()).candidates?.[0]?.content?.parts || []).find(p => p.inlineData?.data);
+          if (!part) continue;
+          const raw = Buffer.from(part.inlineData.data, 'base64');
+          return { buf: raw.subarray(0, 4).toString() === 'RIFF' ? raw : wavFromPcm(raw), ext: 'wav' };
+        } catch (e) { console.warn('[tts] gemini:', e.message); }
+      }
+    }
+  }
+  return null;
+}
+
+// Devuelve { buf, ext } o lanza error si ninguna voz funcionó
+async function tts(text) {
+  const t = String(text).replace(/\s+/g, ' ').trim().slice(0, 500);
+  const order = cfg.ttsPrefer === 'gemini' ? [geminiTts, googleTts] : [googleTts, geminiTts];
+  for (const fn of order) {
+    try { const out = await fn(t); if (out) return out; } catch (e) { console.warn('[tts]', fn.name, e.message); }
+  }
+  throw new Error('ninguna voz disponible');
 }
 
 // ---------- Imágenes con IA: Gemini y, si falla, Pollinations (gratis, sin key) ----------
@@ -174,4 +273,4 @@ async function meme() {
   return null;
 }
 
-module.exports = { download, peekUrl, webSearch, tts, genImage, meme, webImage };
+module.exports = { download, peekUrl, thumb, webSearch, tts, genImage, meme, webImage };

@@ -46,16 +46,19 @@ function buildChain() {
   return chain.filter(e => !(cooldown.get(e.id) > Date.now()));
 }
 
-async function callGemini(e, o, safe = false) {
-  // safe = reintento simple: sin adjuntos y sin ajustes de "thinking"
+// level 0 = completo | 1 = sin ajustes de thinking/resolución | 2 = sin adjuntos
+async function callGemini(e, o, level = 0) {
   const parts = [{ text: o.text }];
-  if (!safe) for (const m of o.media || []) parts.push({ inlineData: { mimeType: m.mime, data: m.b64 } });
+  const media = level >= 2 ? [] : (o.media || []);
+  for (const m of media) parts.push(m.yt ? { fileData: { fileUri: m.yt } } : { inlineData: { mimeType: m.mime, data: m.b64 } });
+  const heavy = media.some(m => m.yt || /^video\//.test(m.mime || ''));
   const generationConfig = { maxOutputTokens: o.maxTokens ?? 2048 };
   if (o.temperature !== undefined) generationConfig.temperature = o.temperature;
   if (o.json !== false) generationConfig.responseMimeType = 'application/json';
-  if (!safe) {
+  if (level === 0) {
     if (/^gemini-3/.test(e.model)) generationConfig.thinkingConfig = { thinkingLevel: 'minimal' };   // respuestas rápidas
     else if (/2\.5-flash/.test(e.model)) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    if (heavy) generationConfig.mediaResolution = 'MEDIA_RESOLUTION_LOW';                           // videos más baratos y rápidos
   }
   const j = await post(
     `https://generativelanguage.googleapis.com/v1beta/models/${e.model}:generateContent`,
@@ -66,15 +69,27 @@ async function callGemini(e, o, safe = false) {
       generationConfig,
       safetySettings: ['HARASSMENT', 'HATE_SPEECH', 'DANGEROUS_CONTENT'].map(c => ({ category: `HARM_CATEGORY_${c}`, threshold: 'BLOCK_ONLY_HIGH' })),
     },
-    o.media?.length && !safe ? 45000 : 25000,   // más tiempo si lleva imágenes/video
+    heavy ? 90000 : media.length ? 45000 : 25000,
   );
   const txt = (j.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
   if (!txt.trim()) { const err = new Error('respuesta vacía/bloqueada'); err.status = 0; throw err; }
   return txt;
 }
 
+async function tryGemini(e, o) {
+  try { return await callGemini(e, o, 0); }
+  catch (err) {
+    if (err.status !== 400) throw err;
+    try { return await callGemini(e, o, 1); }
+    catch (err2) {
+      if (err2.status === 400 && o.media?.length) return await callGemini(e, o, 2);
+      throw err2;
+    }
+  }
+}
+
 async function callOAI(e, o) {
-  const note = o.media?.length ? '\n[Adjuntaron archivos multimedia que no puedes ver ahora mismo]' : '';
+  const note = o.media?.length ? '\n[Hay archivos o videos adjuntos que no puedes ver ahora mismo; no inventes su contenido]' : '';
   const body = {
     model: e.model,
     messages: [{ role: 'system', content: o.system }, { role: 'user', content: o.text + note }],
@@ -95,14 +110,7 @@ async function generate(o) {
     let last;
     for (const e of chain.slice(0, 14)) {
       try {
-        let out;
-        try {
-          out = e.type === 'gemini' ? await callGemini(e, o) : await callOAI(e, o);
-        } catch (err) {
-          // error 400 (adjunto o ajuste no soportado): reintenta el mismo modelo en modo simple
-          if (e.type === 'gemini' && err.status === 400) out = await callGemini(e, o, true);
-          else throw err;
-        }
+        const out = e.type === 'gemini' ? await tryGemini(e, o) : await callOAI(e, o);
         if (out && out.trim()) return out;
       } catch (err) {
         last = err;

@@ -67,7 +67,7 @@ Doble protección: GitHub hace ping cada 10 min y el propio bot se hace ping cad
 ## Límites reales (para que no te sorprendan)
 - **Grupos de MD**: Discord **no permite bots en grupos de mensajes directos**. Para chatear con varios amigos en privado usa un servidor pequeño.
 - **Biografía / "Acerca de mí"**: la API de Discord no se la da a los bots. Sí ve usuario, apodo, estado de conexión, estado personalizado y actividades (juegos, Spotify, etc.).
-- **MD por iniciativa**: solo a quien se lo pide, y solo si esa persona comparte servidor con el bot y tiene MDs abiertos. Si pide "escríbeme en 30 min" y Render reinicia antes, se pierde.
+- **MD por iniciativa**: solo a quien se lo pide, y solo si esa persona comparte servidor con el bot y tiene los MDs abiertos (Ajustes del servidor → Privacidad → "Permitir mensajes directos"). Los recordatorios ("escríbeme en 30 min", hasta 24 h) se guardan en Firebase y sobreviven reinicios.
 - **GIFs**: ve el primer fotograma. Imágenes, videos cortos (hasta ~10 MB) y notas de voz sí los analiza (solo con Gemini).
 - **Voz**: usa el TTS gratuito de Google Translate (sin key). Es no oficial; si algún día falla, lo cambiamos. El TTS oficial de Google Cloud pide tarjeta, por eso no se usó. Sale como archivo .mp3, no como nota de voz nativa.
 - **Imágenes con IA**: intenta Gemini (depende de que tu cuota gratis lo incluya) y si no, usa Pollinations.
@@ -75,3 +75,11 @@ Doble protección: GitHub hace ping cada 10 min y el propio bot se hace ping cad
 - **Render free** se duerme tras 15 min sin tráfico y tarda ~1 min en despertar si pasa; por eso el keepalive. GitHub desactiva workflows programados si el repo está 60 días sin actividad (haz un commit pequeño de vez en cuando).
 - **Privacidad**: en el plan gratis de Gemini, Google puede usar lo enviado para mejorar sus productos. Avisa a tu comunidad.
 - Discord limita los intents privilegiados a bots en menos de 100 servidores sin verificación.
+
+## Archivo, privacidad y permisos (v2)
+- **Archivo:** el bot guarda en Firebase, por canal y por hora, los mensajes que lee, lo que escribe, las reacciones, y una descripción de las imágenes, videos, audios, páginas y videos de YouTube que vio (más una miniatura de las imágenes). Se borra solo pasados `LOG_RETENTION_DAYS` días. Si no quieres guardarlo, pon `ARCHIVE_ENABLED=false`.
+  Avisa a tu comunidad de que se guardan los mensajes y ten un canal para que pidan borrar sus datos (`/olvidar` lo ejecuta el dueño).
+- **Dueño (`OWNER_IDS`):** puede usar `/estado` y `/olvidar`, y el bot no le aplica los límites ni permisos de etiquetar o escribir en otros canales.
+- **Etiquetar y escribir en otros canales:** solo se etiqueta a gente si quien lo pide tiene el permiso *Gestionar mensajes* (moderadores) o es el dueño. Solo escribe en canales que quien lo pide también puede ver. Nunca usa @everyone/@here. Los MDs a otra persona están limitados a 3 por hora y siempre dicen quién los pidió.
+- **Recordatorios:** hasta 1 año, máx. 20 pendientes por persona, guardados en Firebase. `/recordatorios` los muestra y cancela.
+- **YouTube:** lo ve Gemini directamente (videos públicos; la cuota gratis de video es limitada).

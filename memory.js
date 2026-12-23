@@ -3,6 +3,7 @@
 const cfg = require('./config');
 
 let db = null;
+let FS = null;   // firebase-admin firestore (FieldValue, FieldPath)
 const cache = new Map();   // "coleccion/id" -> { col, id, data, dirty }
 let timer = null;
 
@@ -14,6 +15,7 @@ function init() {
     const admin = require('firebase-admin');
     admin.initializeApp({ credential: admin.credential.cert(JSON.parse(raw)) });
     db = admin.firestore();
+    FS = admin.firestore;
     db.settings({ ignoreUndefinedProperties: true });
     console.log('[memoria] Firebase conectado');
   } catch (e) { console.error('[memoria] Error iniciando Firebase:', e.message); }
@@ -64,7 +66,7 @@ async function seen(id, username, name) {
   }
 }
 
-const MAX_FACTS = 100;
+const MAX_FACTS = 150;
 const norm = s => s.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '').trim();
 
 // col: 'users' | 'guilds'.  f = { text, kind: basic|long|short, importance 1-5 }
@@ -108,22 +110,6 @@ async function setSummary(id, text) {
   touch(e);
 }
 
-// Recordatorios / MDs programados (sobreviven a reinicios porque están en Firebase)
-const remDef = () => ({ items: [] });
-async function reminders() { return (await load('state', 'reminders', remDef)).data.items; }
-async function addReminder(r) {
-  const e = await load('state', 'reminders', remDef);
-  e.data.items.push(r);
-  if (e.data.items.length > 200) e.data.items.shift();
-  touch(e);
-  await flush();
-}
-async function removeReminder(id) {
-  const e = await load('state', 'reminders', remDef);
-  e.data.items = e.data.items.filter(x => x.id !== id);
-  touch(e);
-}
-
 // Historial de MDs por persona (se usa también cuando habla en un servidor)
 async function dmPush(uid, who, text) {
   const e = await load('dms', uid, () => ({ id: String(uid), turns: [] }));
@@ -136,8 +122,92 @@ async function dmGet(uid, n = 15) {
   return e.data.turns.slice(-n);
 }
 
+
+// ---------- Archivo: registro de TODO lo que el bot lee, escribe, ve y envía ----------
+const ramLogs = new Map();    // sin Firebase: solo en RAM
+const ramMedia = new Map();
+
+async function appendLog(chunkId, meta, entries) {
+  if (!db) {
+    const cur = ramLogs.get(chunkId) || { entries: [] };
+    cur.entries.push(...entries);
+    ramLogs.set(chunkId, cur);
+    if (ramLogs.size > 300) ramLogs.delete(ramLogs.keys().next().value);
+    return;
+  }
+  try { await db.collection('logs').doc(chunkId).set({ ...meta, entries: FS.FieldValue.arrayUnion(...entries) }, { merge: true }); }
+  catch (e) { console.error('[archivo] guardar', chunkId, e.message); }
+}
+
+// Lee los últimos n bloques (por hora) de un canal; prefix = "<canal>_"
+async function readLogs(prefix, n = 24) {
+  const out = [];
+  if (db) {
+    try {
+      const FP = FS.FieldPath;
+      const s = await db.collection('logs').where(FP.documentId(), '>=', prefix).where(FP.documentId(), '<=', prefix + '\uf8ff')
+        .orderBy(FP.documentId(), 'desc').limit(n).get();
+      s.forEach(d => out.push(...(d.data().entries || [])));
+    } catch (e) { console.error('[archivo] leer', e.message); }
+  } else for (const [id, v] of ramLogs) if (id.startsWith(prefix)) out.push(...v.entries);
+  return out;
+}
+
+async function saveMedia(id, obj) {
+  if (!db) { ramMedia.set(id, obj); if (ramMedia.size > 100) ramMedia.delete(ramMedia.keys().next().value); return; }
+  try { await db.collection('media').doc(String(id)).set({ ...obj, ts: Date.now() }); } catch (e) { console.error('[archivo] media', e.message); }
+}
+async function getMedia(id) {
+  if (!db) return ramMedia.get(String(id)) || null;
+  try { const s = await db.collection('media').doc(String(id)).get(); return s.exists ? s.data() : null; } catch { return null; }
+}
+
+// Borra lo más viejo que N días (privacidad y cuota)
+async function purge(days) {
+  if (!db) return;
+  const cutoffMs = Date.now() - days * 864e5;
+  const d = new Date(cutoffMs), p = n => String(n).padStart(2, '0');
+  const cutoffH = +`${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}${p(d.getUTCHours())}`;
+  for (const [col, field, val] of [['logs', 'h', cutoffH], ['media', 'ts', cutoffMs]]) {
+    try {
+      for (let i = 0; i < 5; i++) {
+        const s = await db.collection(col).where(field, '<', val).limit(300).get();
+        if (s.empty) break;
+        const b = db.batch(); s.forEach(x => b.delete(x.ref)); await b.commit();
+      }
+    } catch (e) { console.error('[archivo] purga', col, e.message); }
+  }
+}
+
+// ---------- Tareas programadas (MDs, recordatorios, mensajes en canales): sobreviven reinicios ----------
+const remDef = () => ({ items: [] });
+async function jobs() { return (await load('state', 'reminders', remDef)).data.items; }
+async function addJob(r) {
+  const e = await load('state', 'reminders', remDef);
+  e.data.items.push(r);
+  if (e.data.items.length > 300) e.data.items.shift();
+  touch(e);
+  await flush();
+}
+async function removeJob(id) {
+  const e = await load('state', 'reminders', remDef);
+  e.data.items = e.data.items.filter(x => x.id !== id);
+  touch(e);
+}
+
+// Borra TODO lo de una persona (solo el dueño lo usa)
+async function forgetAll(id) {
+  const u = await load('users', id, newUser(id));
+  u.data.facts = []; u.data.summary = '';
+  touch(u);
+  const d = await load('dms', id, () => ({ id: String(id), turns: [] }));
+  d.data.turns = [];
+  touch(d);
+  await flush();
+}
+
 // Estado global del bot (presencia guardada)
 async function state() { return (await load('state', 'bot', () => ({ presence: { status: 'online', custom: null } }))).data; }
 function saveState() { const e = cache.get('state/bot'); if (e) touch(e); }
 
-module.exports = { init, flush, seen, addFact, facts, forget, summary, setSummary, reminders, addReminder, removeReminder, dmPush, dmGet, state, saveState };
+module.exports = { init, flush, seen, addFact, facts, forget, forgetAll, summary, setSummary, jobs, addJob, removeJob, appendLog, readLogs, saveMedia, getMedia, purge, dmPush, dmGet, state, saveState };
