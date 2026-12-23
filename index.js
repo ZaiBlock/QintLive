@@ -56,7 +56,7 @@ const commands = [
 client.once(Events.ClientReady, async c => {
   console.log(`[discord] conectado como ${c.user.tag}`);
   await brain.restorePresence().catch(e => console.warn('[presencia]', e.message));
-  setInterval(() => brain.checkJobs().catch(e => console.warn('[tareas]', e.message)), 30000);
+  setInterval(() => brain.checkJobs().catch(e => console.warn('[tareas]', e.message)), 5000);
   const purge = () => mem.purge(cfg.archive.retentionDays).catch(() => {});
   setTimeout(purge, 60000); setInterval(purge, 12 * 3600e3);
   await c.application.commands.set(commands).catch(e => console.warn('[comandos]', e.message));

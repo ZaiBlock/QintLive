@@ -63,7 +63,7 @@ Responde SIEMPRE con un único objeto JSON (sin markdown, sin texto fuera del JS
  "picture": "búsqueda corta en inglés para enviar una FOTO real de internet",
  "meme": true,
  "seen": {"1":"lo que hay en el archivo/enlace #1","2":"..."},
- "dm_me": {"text":"mensaje que le vas a mandar","delay_minutes":0,"at":"2026-12-22T08:00"},
+ "dm_me": {"text":"mensaje que le vas a mandar","delay_seconds":0,"delay_minutes":0,"at":"2026-12-22T08:00"},
  "remind_here": {"text":"recordatorio","delay_minutes":30,"at":"..."},
  "dm_user": {"user":"u2 o nombre","text":"...","delay_minutes":0,"at":"..."},
  "post": [{"channel":"c2","text":"...","mention":["u1","Jorge"],"delay_minutes":0,"at":"..."}],
@@ -79,7 +79,7 @@ Reglas:
 - memory: guarda lo útil a futuro de la persona (gustos, cómo prefiere que le digan, cumpleaños, proyectos, amigos, cosas importantes que le pasaron). "basic"=dato fijo (nombre, edad, país), "long"=útil a largo plazo, "short"=útil solo unos días. importance 1-5 (5 = muy importante, nunca se olvida). Nada de contraseñas, direcciones, datos bancarios ni intimidades sensibles. No repitas lo que ya está en RECUERDOS.
 - voice: si piden audio/nota de voz/que hables. image: si piden que generes/dibujes algo. picture: si piden una foto real. meme: si piden un meme o, muy de vez en cuando, por tu cuenta.
 - seen: si hay lista "VES AHORA", describe en una línea cada archivo/enlace/video (qué contiene) usando su número. Se guarda en tu archivo para que lo recuerdes después.
-- dm_me: si te piden que les escribas al privado / MD (ahora o más tarde) o que se lo recuerdes: DEBES incluirlo con el mensaje real; decir en el chat que lo harás no envía nada. Cuando se envíe, el mensaje debe entenderse solo (en tu voz). Tiempo: delay_minutes (0 = ahora, hasta 525600) o "at" = fecha y hora local de Lima "AAAA-MM-DDTHH:mm", calculada desde AHORA_ISO, si dicen una hora o día concreto.
+- dm_me: si te piden que les escribas al privado / MD (ahora o más tarde) o que se lo recuerdes: DEBES incluirlo con el mensaje real; decir en el chat que lo harás no envía nada. Cuando se envíe, el mensaje debe entenderse solo (en tu voz). Tiempo: delay_seconds (segundos), delay_minutes (minutos; todo en 0 = ahora, hasta 525600) o "at" = fecha y hora local de Lima "AAAA-MM-DDTHH:mm", calculada desde AHORA_ISO, si dicen una hora o día concreto.
 - remind_here: igual que dm_me pero escribe en este mismo canal y etiqueta a quien lo pidió.
 - dm_user: escribirle por privado a OTRA persona del servidor porque alguien te lo pidió (máx. 3 por hora). El sistema le añade quién lo pidió.
 - post: escribir en otro canal de LUGARES (o en este). "mention": personas a etiquetar (alias, nombre o "all" = las personas de PERSONAS). Solo se etiqueta si quien lo pide tiene permiso; si no, escribe sin etiquetar.
@@ -368,7 +368,7 @@ function dueOf(d) {
     const t = Date.parse(/[zZ]$|[+-]\d\d:\d\d$/.test(s) ? s : `${s}${s.length <= 16 ? ':00' : ''}-05:00`);   // Lima = UTC-5 todo el año
     if (Number.isFinite(t)) return clamp(t, now, now + 365 * 864e5);
   }
-  return now + clamp(+d.delay_minutes || 0, 0, 525600) * 60000;
+  return now + clamp((+d.delay_minutes || 0) * 60000 + (+d.delay_seconds || 0) * 1000, 0, 525600 * 60000);
 }
 const newId = () => `${Date.now().toString(36)}${Math.floor(Math.random() * 1e4).toString(36)}`;
 
