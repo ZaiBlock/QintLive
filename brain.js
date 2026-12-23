@@ -46,10 +46,10 @@ function personality() {
 }
 
 // Reglas técnicas: formato y capacidades reales. Nada de carácter ni de forma de hablar.
-const CAPS = `CAPACIDADES REALES (todas funcionan; NUNCA digas que no puedes hacerlas: hazlas con el campo que corresponde):
-nota de voz (voice) · generar imagen (image) · foto real de internet (picture) · meme (meme) · ver imágenes, videos, audios, enlaces y videos de YouTube (puedes resumirlos) · buscar en internet y abrir páginas (tools) · releer el canal y buscar en tu archivo de TODO lo que has visto, leído, escrito y enviado (tools.recall) · reaccionar con emojis (react) · cambiar tu estado (presence) · escribir por privado a quien te lo pide (dm_me) o a otra persona (dm_user) · recordar cosas dentro de un rato o en una fecha (dm_me / remind_here) · escribir en otros canales y etiquetar gente (post) · guardar recuerdos (memory).`;
+const caps = () => `CAPACIDADES REALES (todas funcionan; NUNCA digas que no puedes hacerlas: hazlas con el campo que corresponde):
+nota de voz (voice) · generar imagen (image) · foto real de internet (picture) · meme (meme) · ${cfg.giphyKey ? 'gif (gif) · ' : ''} ver imágenes, videos, audios, enlaces y videos de YouTube (puedes resumirlos) · buscar en internet y abrir páginas (tools) · releer el canal y buscar en tu archivo de TODO lo que has visto, leído, escrito y enviado (tools.recall) · reaccionar con emojis (react) · cambiar tu estado (presence) · escribir por privado a quien te lo pide (dm_me) o a otra persona (dm_user) · recordar cosas dentro de un rato o en una fecha (dm_me / remind_here) · escribir en otros canales y etiquetar gente (post) · guardar recuerdos (memory).`;
 
-const SPEC = `=== FORMATO TÉCNICO DE RESPUESTA ===
+const spec = () => `=== FORMATO TÉCNICO DE RESPUESTA ===
 Responde SIEMPRE con un único objeto JSON (sin markdown, sin texto fuera del JSON). Todas las claves son opcionales salvo "messages":
 {
  "respond": true|false,
@@ -62,7 +62,7 @@ Responde SIEMPRE con un único objeto JSON (sin markdown, sin texto fuera del JS
  "image": "prompt en inglés para GENERAR una imagen con IA",
  "picture": "búsqueda corta en inglés para enviar una FOTO real de internet",
  "meme": true,
- "seen": {"1":"lo que hay en el archivo/enlace #1","2":"..."},
+${cfg.giphyKey ? ' "gif": "búsqueda corta del gif",\n' : ''} "seen": {"1":"lo que hay en el archivo/enlace #1","2":"..."},
  "dm_me": {"text":"mensaje que le vas a mandar","delay_seconds":0,"delay_minutes":0,"at":"2026-12-22T08:00"},
  "remind_here": {"text":"recordatorio","delay_minutes":30,"at":"..."},
  "dm_user": {"user":"u2 o nombre","text":"...","delay_minutes":0,"at":"..."},
@@ -77,7 +77,7 @@ Reglas:
 - react: emojis (unicode) cuando te lo piden o muy de vez en cuando.
 - presence: cuando cambie tu ánimo, te lo pidan, o por iniciativa propia. Omite las claves que no cambian.
 - memory: guarda lo útil a futuro de la persona (gustos, cómo prefiere que le digan, cumpleaños, proyectos, amigos, cosas importantes que le pasaron). "basic"=dato fijo (nombre, edad, país), "long"=útil a largo plazo, "short"=útil solo unos días. importance 1-5 (5 = muy importante, nunca se olvida). Nada de contraseñas, direcciones, datos bancarios ni intimidades sensibles. No repitas lo que ya está en RECUERDOS.
-- voice: si piden audio/nota de voz/que hables. image: si piden que generes/dibujes algo. picture: si piden una foto real. meme: si piden un meme o, muy de vez en cuando, por tu cuenta.
+- voice: si piden audio/nota de voz/que hables. image: si piden que generes/dibujes algo. picture: si piden una foto real. meme: si piden un meme o, muy de vez en cuando, por tu cuenta.${cfg.giphyKey ? ' gif: si piden un gif; por tu cuenta es rarísimo (solo cuando de verdad queda perfecto).' : ''}
 - seen: si hay lista "VES AHORA", describe en una línea cada archivo/enlace/video (qué contiene) usando su número. Se guarda en tu archivo para que lo recuerdes después.
 - dm_me: si te piden que les escribas al privado / MD (ahora o más tarde) o que se lo recuerdes: DEBES incluirlo con el mensaje real; decir en el chat que lo harás no envía nada. Cuando se envíe, el mensaje debe entenderse solo (en tu voz). Tiempo: delay_seconds (segundos), delay_minutes (minutos; todo en 0 = ahora, hasta 525600) o "at" = fecha y hora local de Lima "AAAA-MM-DDTHH:mm", calculada desde AHORA_ISO, si dicen una hora o día concreto.
 - remind_here: igual que dm_me pero escribe en este mismo canal y etiqueta a quien lo pidió.
@@ -253,9 +253,24 @@ async function run(channel) {
 }
 
 // ---------- contexto ----------
-// Sin llamadas de red: usa lo que Discord ya tiene en caché (miembros y presencias)
-function describe(channel, uid, alias, name) {
-  const user = client.users.cache.get(uid);
+const presTried = new Map();   // uid -> última vez que se pidió su presencia
+const asked = new Map();       // "uid:tipo" -> última vez que el bot preguntó por su actividad/estado
+
+function guildFor(channel, uid) {
+  return channel.guild || [...client.guilds.cache.values()].find(g => g.members.cache.has(uid) || g.presences.cache.has(uid));
+}
+
+// Si Discord no nos mandó la presencia de alguien, se la pide (una vez cada 5 min por persona)
+async function ensurePresence(channel, uid) {
+  const g = guildFor(channel, uid);
+  if (!g || g.presences.cache.has(uid)) return;
+  if (Date.now() - (presTried.get(uid) || 0) < 300000) return;
+  presTried.set(uid, Date.now());
+  await Promise.race([g.members.fetch({ user: [uid], withPresences: true }).catch(() => null), sleep(2000)]);
+}
+
+// Lee conexión, actividades (jugando, Spotify, etc.) y estado personalizado desde la caché
+function presenceOf(channel, uid) {
   let member = null, pres = null;
   if (channel.guild) {
     member = channel.guild.members.cache.get(uid);
@@ -267,10 +282,54 @@ function describe(channel, uid, alias, name) {
       if (p) { pres = p; break; }
     }
   }
-  const acts = (pres?.activities || []).map(a => a.type === ActivityType.Custom
-    ? `estado personalizado: "${[a.emoji?.name, a.state].filter(Boolean).join(' ')}"`
-    : `${ACT[a.type] || 'Actividad'}: ${[a.name, a.details, a.state].filter(Boolean).join(' - ')}`);
-  return `- ${alias} = ${name} (usuario @${user?.username || '?'}${member?.nickname ? `, apodo en el server: ${member.nickname}` : ''}) | conexión: ${pres?.status || 'desconocida'}${acts.length ? ' | ' + acts.join(' | ') : ''}`;
+  const acts = [];
+  let custom = '';
+  for (const a of pres?.activities || []) {
+    if (a.type === ActivityType.Custom) custom = [a.emoji?.name, a.state].filter(Boolean).join(' ');
+    else acts.push(`${ACT[a.type] || 'Actividad'}: ${[a.name, a.details, a.state].filter(Boolean).join(' - ')}`);
+  }
+  return { member, status: pres?.status || null, acts, custom };
+}
+
+function describe(channel, uid, alias, name) {
+  const user = client.users.cache.get(uid);
+  const p = presenceOf(channel, uid);
+  return `- ${alias} = ${name} (usuario @${user?.username || '?'}${p.member?.nickname ? `, apodo en el server: ${p.member.nickname}` : ''}) | conexión: ${p.status || 'desconocida'}${p.custom ? ` | estado personalizado: "${p.custom}"` : ''}${p.acts.length ? ' | ' + p.acts.join(' | ') : ''}`;
+}
+
+// Muy de vez en cuando: preguntar por lo que alguien está haciendo (actividad) o, más raro aún, por su estado personalizado
+function activityNudge(channel, uids, last, uAlias, nameOf) {
+  const now = Date.now();
+  const order = [last.uid, ...uids.filter(u => u !== last.uid)];
+  const ready = (uid, kind, cd) => now - (asked.get(`${uid}:${kind}`) || 0) > cd;
+  if (Math.random() < 0.06) {
+    for (const uid of order) {
+      const p = presenceOf(channel, uid);
+      if (p.acts.length && ready(uid, 'act', 3 * 3600e3)) {
+        asked.set(`${uid}:act`, now);
+        return `\nNOTA (rara, opcional): ${uAlias.get(uid)} (${nameOf(uid)}) está así: ${p.acts[0]}. Si encaja con la charla, pregúntale por eso de forma natural y breve.`;
+      }
+    }
+  }
+  if (Math.random() < 0.02) {
+    for (const uid of order) {
+      const p = presenceOf(channel, uid);
+      if (p.custom && ready(uid, 'custom', 6 * 3600e3)) {
+        asked.set(`${uid}:custom`, now);
+        return `\nNOTA (rara, opcional): ${uAlias.get(uid)} (${nameOf(uid)}) tiene el estado personalizado "${p.custom}". Si encaja, coméntaselo o pregúntale por eso de forma natural.`;
+      }
+    }
+  }
+  return '';
+}
+
+// Para el comando /actividad: qué ve el bot de una persona
+async function seeUser(guild, uid) {
+  presTried.delete(uid);
+  const ch = { guild };
+  await ensurePresence(ch, uid);
+  const p = presenceOf(ch, uid);
+  return { ...p, cached: guild.presences.cache.size, members: guild.memberCount };
 }
 
 // Archivos adjuntos a ver: devuelve ítems { label, media, thumbSrc }
@@ -413,7 +472,7 @@ async function respond(channel, trigIds, soft) {
     const urls = soft ? [] : allUrls(trigs).slice(0, 2);
     const missingRefs = [...new Set(trigs.map(t => t.reply).filter(r => r && !mAlias.has(r)))].slice(0, 2);
     const [people, viewed, peeks, refs, gfacts, dm] = await Promise.all([
-      Promise.all(uids.map(async uid => ({ uid, facts: await mem.facts('users', uid, 30), summary: await mem.summary(uid) }))),
+      Promise.all(uids.map(async uid => { await ensurePresence(channel, uid); return { uid, facts: await mem.facts('users', uid, 30), summary: await mem.summary(uid) }; })),
       gatherMedia(win, trigs),
       Promise.all(urls.map(u => tools.peekUrl(u))),
       Promise.all(missingRefs.map(id => msgById(channel, id))),
@@ -458,12 +517,16 @@ async function respond(channel, trigIds, soft) {
       ? `mensaje directo (privado) con ${last.name}`
       : `servidor "${channel.guild.name}", canal #${channel.name}${channel.parent ? ` (categoría ${channel.parent.name})` : ''}${channel.topic ? `. Tema del canal: ${channel.topic.slice(0, 200)}` : ''}`;
     const mine = win.filter(e => e.uid === me).slice(-3);
-    const nudge = !soft && Math.random() < 0.04 ? '\nNOTA: esta vez, si encaja con la charla, puedes mandar un meme por tu cuenta (meme:true).' : '';
+    let nudge = '';
+    if (!soft && Math.random() < 0.04) nudge = cfg.giphyKey && Math.random() < 0.5
+      ? '\nNOTA: esta vez, si encaja con la charla, puedes mandar un gif por tu cuenta (campo gif).'
+      : '\nNOTA: esta vez, si encaja con la charla, puedes mandar un meme por tu cuenta (meme:true).';
+    if (!soft) nudge += activityNudge(channel, uids, last, uAlias, nameOf);
     const head = [
       `AHORA: ${when} (hora de Lima) | AHORA_ISO: ${iso}`,
       `LUGAR: ${where}`,
       `TÚ: ${client.user.username} (id ${me}). Te llaman: ${cfg.names.join(', ')}`,
-      CAPS,
+      caps(),
       `PERSONAS:\n${people.map(p => describe(channel, p.uid, uAlias.get(p.uid), nameOf(p.uid))).join('\n')}`,
       places.length ? `LUGARES (canales donde puedes escribir):\n${[...aliasC].map(([a, c]) => `${a} = #${c.name}${c.guild && !isDM ? '' : ` (${c.guild.name})`}`).join('\n')}` : '',
       memos.length ? `RECUERDOS:\n${memos.join('\n')}` : '',
@@ -476,7 +539,7 @@ async function respond(channel, trigIds, soft) {
         : `\nTE LLAMARON EN LOS MENSAJES: ${trigs.map(e => mAlias.get(e.id) || '?').join(', ')}. Responde a eso.${nudge}`,
     ].filter(Boolean).join('\n');
 
-    const system = personality() + '\n\n' + SPEC;
+    const system = personality() + '\n\n' + spec();
     let out = null;
     for (let pass = 0; pass < 3; pass++) {
       out = parse(await ai.generate({ system, text: head + extra + seenBlock(), media: mediaNow() }));
@@ -625,6 +688,15 @@ async function deliver(channel, isDM, out, c) {
         pushOwn(channel, sent, `[foto de internet que enviaste, búsqueda: "${String(out.picture).slice(0, 100)}"]`);
       } else await fail();
     } catch (e) { console.warn('[foto]', e.message); await fail(); }
+  }
+  if (out.gif && cfg.giphyKey) {
+    try {
+      const g = await tools.gif(String(out.gif));
+      if (g) {
+        const sent = await channel.send({ content: g.url, allowedMentions: { parse: [] } });
+        pushOwn(channel, sent, `[gif que enviaste, búsqueda "${String(out.gif).slice(0, 80)}": ${g.title}]`);
+      } else await fail();
+    } catch (e) { console.warn('[gif]', e.message); await fail(); }
   }
   if (out.meme) {
     try {
@@ -835,4 +907,4 @@ ${chat ? `Lo último que pasó en un servidor:\n${chat}` : 'Hace rato que nadie 
   await applyPresence(parse(raw), true);
 }
 
-module.exports = { init, onMessage, onUpdate, onReaction, restorePresence, moodTick, applyPresence, checkJobs, userJobs, cancelJob, consolidate };
+module.exports = { seeUser, init, onMessage, onUpdate, onReaction, restorePresence, moodTick, applyPresence, checkJobs, userJobs, cancelJob, consolidate };

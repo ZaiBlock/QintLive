@@ -83,3 +83,12 @@ Doble protección: GitHub hace ping cada 10 min y el propio bot se hace ping cad
 - **Etiquetar y escribir en otros canales:** solo se etiqueta a gente si quien lo pide tiene el permiso *Gestionar mensajes* (moderadores) o es el dueño. Solo escribe en canales que quien lo pide también puede ver. Nunca usa @everyone/@here. Los MDs a otra persona están limitados a 3 por hora y siempre dicen quién los pidió.
 - **Recordatorios:** hasta 1 año, máx. 20 pendientes por persona, guardados en Firebase. `/recordatorios` los muestra y cancela.
 - **YouTube:** lo ve Gemini directamente (videos públicos; la cuota gratis de video es limitada).
+
+## GIFs (Giphy, gratis)
+1. developers.giphy.com → crea cuenta → **Create an API Key** → elige **API** (no SDK) → ponle nombre.
+2. Copia la clave y agrégala en Render → Environment como `GIPHY_API_KEY`.
+Límite de la clave gratis: 100 consultas por hora (el bot se frena solo en 80). Tenor cerró su API en junio de 2026, por eso se usa Giphy.
+Sin la clave, el bot simplemente no usa GIFs.
+
+## Actividades y estado de la gente
+Ve conexión, actividades (juegos, Spotify, etc.) y estado personalizado de quien comparte servidor con él. Usa `/actividad` para comprobar qué ve de ti. Depende de que la persona tenga activada su privacidad de actividad en Discord.

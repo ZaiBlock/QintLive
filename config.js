@@ -43,6 +43,9 @@ module.exports = {
   // Archivo de TODO lo que lee, escribe y envía (en Firebase). Se borra solo pasados N días.
   archive: { enabled: process.env.ARCHIVE_ENABLED !== 'false', retentionDays: num(process.env.LOG_RETENTION_DAYS, 90) },
 
+  giphyKey: process.env.GIPHY_API_KEY || '',                   // GIFs (gratis en developers.giphy.com)
+  moodChance: Math.min(1, Math.max(0, num(process.env.MOOD_CHANCE, 0.5))),   // "dado": probabilidad de cambiar el estado en cada ronda
+
   firebaseJson: process.env.FIREBASE_SERVICE_ACCOUNT,    // JSON completo (o en base64)
   memeSubs: list(process.env.MEME_SUBREDDITS, 'memesenespanol,SpanishMeme,memes,dankmemes'),
 };

@@ -40,6 +40,7 @@ brain.init(client);
 const commands = [
   { name: 'ping', description: 'Latencia del bot' },
   { name: 'memoria', description: 'Mira qué recuerda el bot sobre ti' },
+  { name: 'actividad', description: 'Mira qué actividad y estado tuyo puede ver el bot' },
   { name: 'imagen', description: 'Genera una imagen con IA', options: [{ type: 3, name: 'prompt', description: 'Qué quieres ver', required: true }] },
   { name: 'voz', description: 'Convierte un texto en audio', options: [{ type: 3, name: 'texto', description: 'Texto a decir', required: true }] },
   { name: 'recordatorios', description: 'Mira o cancela tus recordatorios y mensajes programados', options: [{ type: 4, name: 'cancelar', description: 'Número del recordatorio a cancelar', min_value: 1 }] },
@@ -55,13 +56,19 @@ const commands = [
 
 client.once(Events.ClientReady, async c => {
   console.log(`[discord] conectado como ${c.user.tag}`);
+  setTimeout(() => c.guilds.cache.forEach(g => console.log(`[presencias] ${g.name}: ${g.presences.cache.size} presencias en caché de ${g.memberCount} miembros`)), 10000);
   await brain.restorePresence().catch(e => console.warn('[presencia]', e.message));
   setInterval(() => brain.checkJobs().catch(e => console.warn('[tareas]', e.message)), 5000);
   const purge = () => mem.purge(cfg.archive.retentionDays).catch(() => {});
   setTimeout(purge, 60000); setInterval(purge, 12 * 3600e3);
   await c.application.commands.set(commands).catch(e => console.warn('[comandos]', e.message));
   (function mood(first) {
-    setTimeout(async () => { try { await brain.moodTick(); } catch (e) { console.warn('[ánimo]', e.message); } mood(false); }, (first ? rand(1, 3) : rand(cfg.moodMin, cfg.moodMax)) * 60000);
+    setTimeout(async () => {
+      const dado = Math.random();
+      if (first || dado < cfg.moodChance) { try { await brain.moodTick(); } catch (e) { console.warn('[ánimo]', e.message); } }
+      else console.log(`[ánimo] dado ${dado.toFixed(2)} >= ${cfg.moodChance}: no cambia esta vez`);
+      mood(false);
+    }, (first ? rand(1, 3) : rand(cfg.moodMin, cfg.moodMax)) * 60000);
   })(true);
 });
 
@@ -76,6 +83,18 @@ client.on(Events.InteractionCreate, async i => {
     switch (i.commandName) {
       case 'ping':
         return i.reply({ content: `pong ${Math.round(client.ws.ping)}ms`, ...eph });
+      case 'actividad': {
+        if (!i.guild) return i.reply({ content: 'Úsalo dentro de un servidor.', ...eph });
+        const p = await brain.seeUser(i.guild, i.user.id);
+        const lines = [
+          `Conexión: ${p.status || 'no la veo'}`,
+          `Actividades: ${p.acts.length ? p.acts.join(' | ') : 'ninguna'}`,
+          `Estado personalizado: ${p.custom || 'ninguno'}`,
+          `(Presencias que tengo: ${p.cached} de ${p.members} miembros)`,
+        ];
+        if (!p.status) lines.push('', 'No veo tu presencia. Revisa: 1) que no estés en invisible; 2) en Ajustes de usuario → Privacidad de actividad, que esté activado compartir tu actividad detectada y mostrarla como estado; 3) para Spotify: Ajustes → Conexiones → Spotify → mostrar Spotify como tu estado.');
+        return i.reply({ content: lines.join('\n'), ...eph });
+      }
       case 'memoria': {
         const f = await mem.facts('users', i.user.id, 40);
         const s = await mem.summary(i.user.id);

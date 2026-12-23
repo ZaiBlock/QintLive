@@ -258,6 +258,24 @@ async function webImage(q) {
   return null;
 }
 
+// ---------- GIFs (Giphy, clave gratis; beta = 100 consultas/hora) ----------
+let gifCalls = [];
+async function gif(q) {
+  if (!cfg.giphyKey) return null;
+  const now = Date.now();
+  gifCalls = gifCalls.filter(t => now - t < 3600e3);
+  if (gifCalls.length >= 80) return null;                      // deja margen bajo el límite de 100/h
+  gifCalls.push(now);
+  try {
+    const r = await fetchT(`https://api.giphy.com/v1/gifs/search?api_key=${encodeURIComponent(cfg.giphyKey)}&q=${encodeURIComponent(String(q).slice(0, 80))}&limit=12&rating=pg&lang=es&bundle=messaging_non_clips`, {}, 8000);
+    if (!r.ok) { console.warn('[gif] giphy respondió', r.status); return null; }
+    const list = ((await r.json()).data || []).filter(g => g.url);
+    if (!list.length) return null;
+    const pick = list[Math.floor(Math.random() * Math.min(list.length, 8))];
+    return { url: pick.url, title: pick.title || '' };         // enlace de giphy.com: Discord lo muestra animado
+  } catch (e) { console.warn('[gif]', e.message); return null; }
+}
+
 // ---------- Memes (Reddit vía meme-api.com, gratis) ----------
 async function meme() {
   for (let i = 0; i < 3; i++) {
@@ -273,4 +291,4 @@ async function meme() {
   return null;
 }
 
-module.exports = { download, peekUrl, thumb, webSearch, tts, genImage, meme, webImage };
+module.exports = { download, peekUrl, thumb, webSearch, tts, genImage, meme, webImage, gif };
