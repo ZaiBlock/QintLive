@@ -74,6 +74,7 @@ client.once(Events.ClientReady, async c => {
 
 client.on(Events.MessageCreate, m => brain.onMessage(m).catch(e => console.error('[msg]', e.message)));
 client.on(Events.MessageReactionAdd, (r, u) => brain.onReaction(r, u).catch(() => {}));
+client.on(Events.PresenceUpdate, (o, n) => brain.onPresence(o, n));
 client.on(Events.MessageUpdate, (o, n) => brain.onUpdate(o, n).catch(() => {}));
 
 client.on(Events.InteractionCreate, async i => {
@@ -87,10 +88,10 @@ client.on(Events.InteractionCreate, async i => {
         if (!i.guild) return i.reply({ content: 'Úsalo dentro de un servidor.', ...eph });
         const p = await brain.seeUser(i.guild, i.user.id);
         const lines = [
-          `Conexión: ${p.status || 'no la veo'}`,
+          `Conexión: ${p.status ? `${p.status}${p.device ? ` (en ${p.device})` : ''}` : 'no la veo'}`,
           `Actividades: ${p.acts.length ? p.acts.join(' | ') : 'ninguna'}`,
           `Estado personalizado: ${p.custom || 'ninguno'}`,
-          `(Presencias que tengo: ${p.cached} de ${p.members} miembros)`,
+          `(Presencias que tengo: ${p.cached} de ${p.members} miembros; ${p.online} online, ${p.withAct} con alguna actividad visible)`,
         ];
         if (!p.status) lines.push('', 'No veo tu presencia. Revisa: 1) que no estés en invisible; 2) en Ajustes de usuario → Privacidad de actividad, que esté activado compartir tu actividad detectada y mostrarla como estado; 3) para Spotify: Ajustes → Conexiones → Spotify → mostrar Spotify como tu estado.');
         return i.reply({ content: lines.join('\n'), ...eph });

@@ -72,6 +72,7 @@ ${cfg.giphyKey ? ' "gif": "búsqueda corta del gif",\n' : ''} "seen": {"1":"lo q
 Reglas:
 - La conversación son líneas "[m12] Nombre: texto". "↪m5" indica que ese mensaje responde al m5. "(tú)" son TUS propios mensajes: tú los escribiste, acuérdate de ellos, no te repitas ni te contradigas. "{reacciones: ...}" son las reacciones con emoji que tiene ese mensaje.
 - PERSONAS lista a cada persona con un alias (u1, u2...) y LUGARES los canales (c1, c2...). Usa siempre esos alias y los ids de mensaje (m12); nunca inventes ids.
+- En PERSONAS ves, de cada persona, su conexión, sus actividades (jugando, escuchando Spotify, viendo, transmitiendo...) y su estado personalizado. Si te preguntan qué escucha, juega o hace alguien, léelo ahí y respóndelo con esos datos. Si dice "sin actividades visibles" o que no te llega su presencia, dilo tal cual (puede tener la actividad oculta en Discord); nunca inventes lo que hace.
 - messages: 1 a 3 textos; cada uno se envía como un mensaje distinto de chat (usa varios solo si es natural dividirlo). respond=false si no corresponde decir nada.
 - reply_to: solo en servidores; null por defecto. Úsalo de vez en cuando para dejar claro a quién respondes cuando hablan varios.
 - react: emojis (unicode) cuando te lo piden o muy de vez en cuando.
@@ -260,16 +261,35 @@ function guildFor(channel, uid) {
   return channel.guild || [...client.guilds.cache.values()].find(g => g.members.cache.has(uid) || g.presences.cache.has(uid));
 }
 
-// Si Discord no nos mandó la presencia de alguien, se la pide (una vez cada 5 min por persona)
-async function ensurePresence(channel, uid) {
+// Pide a Discord la presencia de alguien (por gateway). Normal: solo si falta y 1 vez cada 5 min.
+// force: cuando preguntan por actividades/música/juegos, se vuelve a pedir (máx. 1 vez cada 20 s).
+async function ensurePresence(channel, uid, force = false) {
   const g = guildFor(channel, uid);
-  if (!g || g.presences.cache.has(uid)) return;
-  if (Date.now() - (presTried.get(uid) || 0) < 300000) return;
+  if (!g) return;
+  const wait = force ? 20000 : 300000;
+  if (!force && g.presences.cache.has(uid)) return;
+  if (Date.now() - (presTried.get(uid) || 0) < wait) return;
   presTried.set(uid, Date.now());
-  await Promise.race([g.members.fetch({ user: [uid], withPresences: true }).catch(() => null), sleep(2000)]);
+  await Promise.race([g.members.fetch({ user: [uid], withPresences: true }).catch(() => null), sleep(2500)]);
 }
 
-// Lee conexión, actividades (jugando, Spotify, etc.) y estado personalizado desde la caché
+const DEVICE = { desktop: 'PC', mobile: 'celular', web: 'navegador' };
+
+// Una actividad completa: qué es, detalles, álbum, desde cuándo, grupo...
+function fmtActivity(a) {
+  const base = [a.name, a.details, a.state].filter(Boolean).join(' - ');
+  const extra = [];
+  if (a.assets?.largeText) extra.push(a.type === ActivityType.Listening ? `álbum: ${a.assets.largeText}` : a.assets.largeText);
+  if (a.timestamps?.start) {
+    const min = Math.max(0, Math.round((Date.now() - a.timestamps.start.getTime()) / 60000));
+    extra.push(a.type === ActivityType.Listening ? `va por el minuto ${min}` : `desde hace ${min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`}`);
+  }
+  if (a.party?.size) extra.push(`grupo ${a.party.size.join('/')}`);
+  if (a.type === ActivityType.Streaming && a.url) extra.push(a.url);
+  return `${ACT[a.type] || 'Actividad'}: ${base}${extra.length ? ` (${extra.join(', ')})` : ''}`;
+}
+
+// Lee conexión, actividades (jugando, Spotify, viendo, transmitiendo, compitiendo...) y estado personalizado desde la caché
 function presenceOf(channel, uid) {
   let member = null, pres = null;
   if (channel.guild) {
@@ -286,15 +306,18 @@ function presenceOf(channel, uid) {
   let custom = '';
   for (const a of pres?.activities || []) {
     if (a.type === ActivityType.Custom) custom = [a.emoji?.name, a.state].filter(Boolean).join(' ');
-    else acts.push(`${ACT[a.type] || 'Actividad'}: ${[a.name, a.details, a.state].filter(Boolean).join(' - ')}`);
+    else acts.push(fmtActivity(a));
   }
-  return { member, status: pres?.status || null, acts, custom };
+  const device = Object.keys(pres?.clientStatus || {}).map(k => DEVICE[k] || k).join('+');
+  return { member, status: pres?.status || null, device, acts, custom };
 }
 
 function describe(channel, uid, alias, name) {
   const user = client.users.cache.get(uid);
   const p = presenceOf(channel, uid);
-  return `- ${alias} = ${name} (usuario @${user?.username || '?'}${p.member?.nickname ? `, apodo en el server: ${p.member.nickname}` : ''}) | conexión: ${p.status || 'desconocida'}${p.custom ? ` | estado personalizado: "${p.custom}"` : ''}${p.acts.length ? ' | ' + p.acts.join(' | ') : ''}`;
+  const conn = p.status ? `${p.status}${p.device ? ` (en ${p.device})` : ''}` : 'desconocida (no me llega su presencia)';
+  const acts = p.acts.length ? p.acts.join(' | ') : (p.status && p.status !== 'offline' ? 'sin actividades visibles' : '');
+  return `- ${alias} = ${name} (usuario @${user?.username || '?'}${p.member?.nickname ? `, apodo en el server: ${p.member.nickname}` : ''}) | conexión: ${conn}${p.custom ? ` | estado personalizado: "${p.custom}"` : ''}${acts ? ` | actividades: ${acts}` : ''}`;
 }
 
 // Muy de vez en cuando: preguntar por lo que alguien está haciendo (actividad) o, más raro aún, por su estado personalizado
@@ -323,13 +346,31 @@ function activityNudge(channel, uids, last, uAlias, nameOf) {
   return '';
 }
 
-// Para el comando /actividad: qué ve el bot de una persona
+// Para el comando /actividad: qué ve el bot de una persona y del servidor
 async function seeUser(guild, uid) {
-  presTried.delete(uid);
   const ch = { guild };
-  await ensurePresence(ch, uid);
+  await ensurePresence(ch, uid, true);
   const p = presenceOf(ch, uid);
-  return { ...p, cached: guild.presences.cache.size, members: guild.memberCount };
+  const all = [...guild.presences.cache.values()];
+  return {
+    ...p,
+    cached: all.length,
+    members: guild.memberCount,
+    online: all.filter(x => x.status !== 'offline').length,
+    withAct: all.filter(x => x.activities.some(a => a.type !== ActivityType.Custom)).length,
+  };
+}
+
+// Registra en el log (Render) las primeras actividades que llegan, para comprobar que Discord las envía
+let presLog = [];
+function onPresence(_old, p) {
+  const acts = (p?.activities || []).filter(a => a.type !== ActivityType.Custom);
+  if (!acts.length) return;
+  const now = Date.now();
+  presLog = presLog.filter(t => now - t < 3600e3);
+  if (presLog.length >= 15) return;
+  presLog.push(now);
+  console.log(`[presencia] ${p.user?.username || p.userId}: ${p.status} | ${acts.map(fmtActivity).join(' | ')}`);
 }
 
 // Archivos adjuntos a ver: devuelve ítems { label, media, thumbSrc }
@@ -468,11 +509,12 @@ async function respond(channel, trigIds, soft) {
     const label = e => (byName.get(e.name)?.size > 1 ? `${e.name} (@${e.uname})` : e.name);   // evita confundir nombres repetidos
     const nameOf = u => { const e = [...win].reverse().find(x => x.uid === u); return e ? label(e) : u; };
 
+    const wantsAct = trigs.some(t => /escuch|jug[aoeu]|m[uú]sica|spotify|actividad|viend|mirand|stream|presence|qu[eé] (hago|estoy|toy)|cancion|canción/i.test(t.text));
     // Todo lo lento se pide a la vez
     const urls = soft ? [] : allUrls(trigs).slice(0, 2);
     const missingRefs = [...new Set(trigs.map(t => t.reply).filter(r => r && !mAlias.has(r)))].slice(0, 2);
     const [people, viewed, peeks, refs, gfacts, dm] = await Promise.all([
-      Promise.all(uids.map(async uid => { await ensurePresence(channel, uid); return { uid, facts: await mem.facts('users', uid, 30), summary: await mem.summary(uid) }; })),
+      Promise.all(uids.map(async uid => { await ensurePresence(channel, uid, wantsAct && trigs.some(t => t.uid === uid)); return { uid, facts: await mem.facts('users', uid, 30), summary: await mem.summary(uid) }; })),
       gatherMedia(win, trigs),
       Promise.all(urls.map(u => tools.peekUrl(u))),
       Promise.all(missingRefs.map(id => msgById(channel, id))),
@@ -907,4 +949,4 @@ ${chat ? `Lo último que pasó en un servidor:\n${chat}` : 'Hace rato que nadie 
   await applyPresence(parse(raw), true);
 }
 
-module.exports = { seeUser, init, onMessage, onUpdate, onReaction, restorePresence, moodTick, applyPresence, checkJobs, userJobs, cancelJob, consolidate };
+module.exports = { seeUser, onPresence, init, onMessage, onUpdate, onReaction, restorePresence, moodTick, applyPresence, checkJobs, userJobs, cancelJob, consolidate };
