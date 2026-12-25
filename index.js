@@ -8,6 +8,17 @@ const archive = require('./archive');
 
 const rand = (a, b) => a + Math.random() * (b - a);
 
+// ¿Están activados los intents privilegiados en el portal de Discord? (flags de la aplicación)
+function intentInfo(c) {
+  const f = c.application?.flags;
+  const on = (...names) => !!f && names.some(n => f.has(n));
+  return {
+    presence: on('GatewayPresence', 'GatewayPresenceLimited'),
+    members: on('GatewayGuildMembers', 'GatewayGuildMembersLimited'),
+    content: on('GatewayMessageContent', 'GatewayMessageContentLimited'),
+  };
+}
+
 // ---- Servidor web mínimo (Render lo exige y sirve para mantenerlo despierto) ----
 http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('ok'); }).listen(cfg.port, () => console.log('[web] puerto', cfg.port));
 
@@ -40,7 +51,7 @@ brain.init(client);
 const commands = [
   { name: 'ping', description: 'Latencia del bot' },
   { name: 'memoria', description: 'Mira qué recuerda el bot sobre ti' },
-  { name: 'actividad', description: 'Mira qué actividad y estado tuyo puede ver el bot' },
+  { name: 'actividad', description: 'Mira qué actividad y estado puede ver el bot de ti (o de otra persona)', options: [{ type: 6, name: 'usuario', description: 'Otra persona (opcional)' }] },
   { name: 'imagen', description: 'Genera una imagen con IA', options: [{ type: 3, name: 'prompt', description: 'Qué quieres ver', required: true }] },
   { name: 'voz', description: 'Convierte un texto en audio', options: [{ type: 3, name: 'texto', description: 'Texto a decir', required: true }] },
   { name: 'recordatorios', description: 'Mira o cancela tus recordatorios y mensajes programados', options: [{ type: 4, name: 'cancelar', description: 'Número del recordatorio a cancelar', min_value: 1 }] },
@@ -56,6 +67,8 @@ const commands = [
 
 client.once(Events.ClientReady, async c => {
   console.log(`[discord] conectado como ${c.user.tag}`);
+  const it = intentInfo(c);
+  console.log(`[intents] Presence: ${it.presence ? 'ACTIVADO' : 'DESACTIVADO en el portal (sin esto NO ve actividades)'} | Server Members: ${it.members ? 'ok' : 'DESACTIVADO'} | Message Content: ${it.content ? 'ok' : 'DESACTIVADO'}`);
   setTimeout(() => c.guilds.cache.forEach(g => console.log(`[presencias] ${g.name}: ${g.presences.cache.size} presencias en caché de ${g.memberCount} miembros`)), 10000);
   await brain.restorePresence().catch(e => console.warn('[presencia]', e.message));
   setInterval(() => brain.checkJobs().catch(e => console.warn('[tareas]', e.message)), 5000);
@@ -86,14 +99,21 @@ client.on(Events.InteractionCreate, async i => {
         return i.reply({ content: `pong ${Math.round(client.ws.ping)}ms`, ...eph });
       case 'actividad': {
         if (!i.guild) return i.reply({ content: 'Úsalo dentro de un servidor.', ...eph });
-        const p = await brain.seeUser(i.guild, i.user.id);
+        const target = i.options.getUser('usuario') || i.user;
+        const p = await brain.seeUser(i.guild, target.id);
+        const it = intentInfo(client);
         const lines = [
+          `Persona: ${target.username}`,
           `Conexión: ${p.status ? `${p.status}${p.device ? ` (en ${p.device})` : ''}` : 'no la veo'}`,
           `Actividades: ${p.acts.length ? p.acts.join(' | ') : 'ninguna'}`,
           `Estado personalizado: ${p.custom || 'ninguno'}`,
-          `(Presencias que tengo: ${p.cached} de ${p.members} miembros; ${p.online} online, ${p.withAct} con alguna actividad visible)`,
+          '',
+          `Servidor: tengo ${p.cached} presencias de ${p.members} miembros; ${p.online} online, ${p.withAct} con alguna actividad visible.`,
+          `Portal de Discord → Presence Intent: ${it.presence ? 'ACTIVADO' : 'DESACTIVADO (actívalo en Bot → Privileged Gateway Intents)'}`,
         ];
-        if (!p.status) lines.push('', 'No veo tu presencia. Revisa: 1) que no estés en invisible; 2) en Ajustes de usuario → Privacidad de actividad, que esté activado compartir tu actividad detectada y mostrarla como estado; 3) para Spotify: Ajustes → Conexiones → Spotify → mostrar Spotify como tu estado.');
+        if (!p.status) lines.push('', 'No me llega su presencia: revisa que no esté en invisible y que el Presence Intent esté activado.');
+        else if (!p.acts.length && p.withAct === 0) lines.push('', 'Veo que está online pero ninguna persona del servidor tiene actividad visible: casi seguro es la privacidad de actividad de Discord (Ajustes → Privacidad de actividad) o Spotify no mostrado como estado (Ajustes → Conexiones → Spotify).');
+        else if (!p.acts.length) lines.push('', 'Otras personas sí tienen actividad visible, pero esta persona no: tiene su actividad oculta o no está compartiendo Spotify/juego en Discord.');
         return i.reply({ content: lines.join('\n'), ...eph });
       }
       case 'memoria': {
