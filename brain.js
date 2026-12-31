@@ -361,16 +361,17 @@ async function seeUser(guild, uid) {
   };
 }
 
-// Registra en el log (Render) las primeras actividades que llegan, para comprobar que Discord las envía
+// Registra en el log (Render) las actualizaciones de presencia que llegan (máx. 30 por hora), con o sin actividad,
+// para poder distinguir "Discord no manda nada" de "la persona tiene la actividad oculta"
 let presLog = [];
 function onPresence(_old, p) {
-  const acts = (p?.activities || []).filter(a => a.type !== ActivityType.Custom);
-  if (!acts.length) return;
   const now = Date.now();
   presLog = presLog.filter(t => now - t < 3600e3);
-  if (presLog.length >= 15) return;
+  if (presLog.length >= 30) return;
   presLog.push(now);
-  console.log(`[presencia] ${p.user?.username || p.userId}: ${p.status} | ${acts.map(fmtActivity).join(' | ')}`);
+  const acts = (p?.activities || []).filter(a => a.type !== ActivityType.Custom);
+  const custom = (p?.activities || []).find(a => a.type === ActivityType.Custom);
+  console.log(`[presencia] ${p?.user?.username || p?.userId}: ${p?.status} | ${acts.length ? acts.map(fmtActivity).join(' | ') : 'sin actividades'}${custom ? ` | estado: "${custom.state || ''}"` : ''}`);
 }
 
 // Archivos adjuntos a ver: devuelve ítems { label, media, thumbSrc }

@@ -17,7 +17,7 @@ function release() {
   if (w) w();
 }
 
-async function post(url, headers, body, ms = 25000) {
+async function post(url, headers, body, ms = 20000) {
   const c = new AbortController();
   const t = setTimeout(() => c.abort(), ms);
   try {
@@ -31,7 +31,7 @@ async function post(url, headers, body, ms = 25000) {
   } finally { clearTimeout(t); }
 }
 
-function buildChain() {
+function buildChain(hasMedia = false) {
   const chain = [];
   const { keys, models } = cfg.gemini;
   for (const m of models) {
@@ -43,7 +43,11 @@ function buildChain() {
   rr++;
   if (cfg.groq.key) chain.push({ id: 'groq', type: 'oai', url: 'https://api.groq.com/openai/v1/chat/completions', key: cfg.groq.key, model: cfg.groq.model, json: true });
   if (cfg.openrouter.key) chain.push({ id: 'openrouter', type: 'oai', url: 'https://openrouter.ai/api/v1/chat/completions', key: cfg.openrouter.key, model: cfg.openrouter.model, json: false });
-  return chain.filter(e => !(cooldown.get(e.id) > Date.now()));
+  // Si Gemini está saturado (503) no se pierde tiempo probando todos sus modelos: tras los primeros intentos
+  // se pasa a Groq / OpenRouter, y los demás modelos de Gemini quedan de último recurso.
+  const gem = chain.filter(e => e.type === 'gemini'), oai = chain.filter(e => e.type !== 'gemini');
+  const keep = hasMedia ? 4 : 2;
+  return [...gem.slice(0, keep), ...oai, ...gem.slice(keep)].filter(e => !(cooldown.get(e.id) > Date.now()));
 }
 
 // level 0 = completo | 1 = sin ajustes de thinking/resolución | 2 = sin adjuntos
@@ -69,7 +73,7 @@ async function callGemini(e, o, level = 0) {
       generationConfig,
       safetySettings: ['HARASSMENT', 'HATE_SPEECH', 'DANGEROUS_CONTENT'].map(c => ({ category: `HARM_CATEGORY_${c}`, threshold: 'BLOCK_ONLY_HIGH' })),
     },
-    heavy ? 90000 : media.length ? 45000 : 25000,
+    heavy ? 90000 : media.length ? 45000 : 15000,
   );
   const txt = (j.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
   if (!txt.trim()) { const err = new Error('respuesta vacía/bloqueada'); err.status = 0; throw err; }
@@ -105,7 +109,7 @@ async function callOAI(e, o) {
 async function generate(o) {
   await acquire();
   try {
-    const chain = buildChain();
+    const chain = buildChain(!!o.media?.length);
     if (!chain.length) throw new Error('No hay proveedores de IA disponibles (revisa las API keys)');
     let last;
     for (const e of chain.slice(0, 14)) {
@@ -115,7 +119,7 @@ async function generate(o) {
       } catch (err) {
         last = err;
         const s = err.status;
-        const ms = s === 429 ? 60e3 : [400, 401, 403, 404].includes(s) ? 30 * 60e3 : 20e3;
+        const ms = s === 429 ? 60e3 : [400, 401, 403, 404].includes(s) ? 30 * 60e3 : 45e3;   // 503/timeouts: 45 s de descanso
         cooldown.set(e.id, Date.now() + ms);
         console.warn(`[ia] ${e.id} falló (${s ?? err.name}): ${err.message.slice(0, 120)}`);
       }
